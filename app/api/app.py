@@ -96,6 +96,70 @@ def call_aks_service(url, path, default=None):
 def health():
     return jsonify({"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()})
 
+@app.route("/api/seed", methods=["POST"])
+def seed_data():
+    """Seed PostgreSQL customers + Cosmos DB products. Call once after deployment."""
+    results = {}
+    # Seed PostgreSQL
+    try:
+        conn = get_pg()
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS customers (
+                    id VARCHAR(50) PRIMARY KEY, name VARCHAR(200) NOT NULL,
+                    email VARCHAR(200) NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW()
+                );
+                CREATE TABLE IF NOT EXISTS orders (
+                    id VARCHAR(50) PRIMARY KEY, customer_id VARCHAR(50),
+                    items JSONB NOT NULL, total DECIMAL(10,2) NOT NULL,
+                    status VARCHAR(20) DEFAULT 'pending',
+                    created_at TIMESTAMPTZ DEFAULT NOW(), completed_at TIMESTAMPTZ
+                );
+            """)
+            customers = [
+                ("cust-001", "Contoso Ltd", "orders@contoso.com"),
+                ("cust-002", "Fabrikam Inc", "purchasing@fabrikam.com"),
+                ("cust-003", "Northwind Traders", "supply@northwind.com"),
+                ("cust-004", "Adventure Works", "ops@adventureworks.com"),
+                ("cust-005", "Tailspin Toys", "orders@tailspin.com"),
+            ]
+            for c in customers:
+                cur.execute("INSERT INTO customers (id, name, email) VALUES (%s,%s,%s) ON CONFLICT (id) DO NOTHING", c)
+        results["postgres"] = f"OK — {len(customers)} customers"
+    except Exception as e:
+        results["postgres"] = f"ERROR: {e}"
+
+    # Seed Cosmos DB
+    try:
+        db = get_cosmos().get_database_client("catalog")
+        products_c = db.get_container_client("products")
+        products = [
+            {"id": "prod-001", "name": "Azure VM Scale Set Guide", "category": "Books", "basePrice": 49.99, "categoryId": "cat-books"},
+            {"id": "prod-002", "name": "Kubernetes Cookbook", "category": "Books", "basePrice": 39.99, "categoryId": "cat-books"},
+            {"id": "prod-003", "name": "Cloud Architecture Patterns", "category": "Books", "basePrice": 54.99, "categoryId": "cat-books"},
+            {"id": "prod-004", "name": "DevOps Handbook", "category": "Books", "basePrice": 44.99, "categoryId": "cat-books"},
+            {"id": "prod-005", "name": "Site Reliability Engineering", "category": "Books", "basePrice": 59.99, "categoryId": "cat-books"},
+            {"id": "prod-006", "name": "Azure Certification Voucher", "category": "Training", "basePrice": 165.00, "categoryId": "cat-training"},
+            {"id": "prod-007", "name": "K8s Training Workshop", "category": "Training", "basePrice": 2500.00, "categoryId": "cat-training"},
+            {"id": "prod-008", "name": "Cloud Migration Assessment", "category": "Services", "basePrice": 5000.00, "categoryId": "cat-services"},
+            {"id": "prod-009", "name": "Well-Architected Review", "category": "Services", "basePrice": 3500.00, "categoryId": "cat-services"},
+            {"id": "prod-010", "name": "SRE Agent Setup Package", "category": "Services", "basePrice": 7500.00, "categoryId": "cat-services"},
+        ]
+        for p in products:
+            products_c.upsert_item(p)
+        cats_c = db.get_container_client("categories")
+        for cat in [
+            {"id": "cat-books", "categoryId": "cat-books", "name": "Books"},
+            {"id": "cat-training", "categoryId": "cat-training", "name": "Training"},
+            {"id": "cat-services", "categoryId": "cat-services", "name": "Services"},
+        ]:
+            cats_c.upsert_item(cat)
+        results["cosmos"] = f"OK — {len(products)} products, 3 categories"
+    except Exception as e:
+        results["cosmos"] = f"ERROR: {e}"
+
+    return jsonify(results)
+
 @app.route("/api/products", methods=["GET"])
 def get_products():
     """Get products from Redis cache or Cosmos DB."""
