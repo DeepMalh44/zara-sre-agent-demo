@@ -55,8 +55,16 @@ def get_pg():
 def get_cosmos():
     global _cosmos_client
     if not _cosmos_client:
-        conn_str = get_secret("cosmos-connection-string")
-        _cosmos_client = CosmosClient.from_connection_string(conn_str)
+        try:
+            conn_str = get_secret("cosmos-connection-string")
+            _cosmos_client = CosmosClient.from_connection_string(conn_str)
+        except Exception:
+            # Fallback to AAD auth (serverless Cosmos disables key-based auth)
+            endpoint = os.environ.get("COSMOS_ENDPOINT", "")
+            if not endpoint:
+                endpoint = f"https://cosmos-orders-{os.environ.get('SUFFIX', 'unknown')}.documents.azure.com:443/"
+            credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
+            _cosmos_client = CosmosClient(endpoint, credential=credential)
     return _cosmos_client
 
 def get_redis():
