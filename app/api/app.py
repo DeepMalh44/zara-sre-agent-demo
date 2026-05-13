@@ -227,14 +227,18 @@ def create_order():
             (order_id, customer_id, json.dumps(items), total, "pending", datetime.now(timezone.utc))
         )
 
-    # Send to Service Bus for async processing
-    sb = get_sb()
-    with sb.get_queue_sender("orders-new") as sender:
-        msg = ServiceBusMessage(json.dumps({
-            "orderId": order_id, "customerId": customer_id,
-            "items": items, "total": total
-        }))
-        sender.send_messages(msg)
+    # Send to Service Bus for async processing (non-blocking — order succeeds even if SB fails)
+    try:
+        sb = get_sb()
+        with sb.get_queue_sender("orders-new") as sender:
+            msg = ServiceBusMessage(json.dumps({
+                "orderId": order_id, "customerId": customer_id,
+                "items": items, "total": total
+            }))
+            sender.send_messages(msg)
+        logging.info(f"Order {order_id} sent to Service Bus")
+    except Exception as e:
+        logging.warning(f"Service Bus send failed for order {order_id}: {e}")
 
     logging.info(f"Order {order_id} created — total: ${total:.2f}")
     return jsonify({"orderId": order_id, "status": "pending", "total": total}), 201
