@@ -115,7 +115,6 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableRbacAuthorization: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 7
-    enablePurgeProtection: false // false for dev — easy cleanup
     networkAcls: { defaultAction: 'Allow' } // Intentional gap: should be Deny with VNet rules
   }
 }
@@ -435,7 +434,7 @@ resource aks 'Microsoft.ContainerService/managedClusters@2024-01-01' = {
   identity: { type: 'SystemAssigned' }
   properties: {
     dnsPrefix: 'aks-orders-${suffix}'
-    kubernetesVersion: '1.29.0'
+    kubernetesVersion: '1.34.6'
     autoUpgradeProfile: { upgradeChannel: 'none' } // Intentional gap: no auto-upgrade
     networkProfile: {
       networkPlugin: 'azure'
