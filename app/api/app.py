@@ -11,14 +11,32 @@ from azure.servicebus import ServiceBusClient, ServiceBusMessage
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 
-# --- Config from Key Vault ---
+# --- Config from Key Vault (lazy init) ---
 KV_NAME = os.environ.get("KEY_VAULT_NAME", "")
-credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
-kv_client = SecretClient(vault_url=f"https://{KV_NAME}.vault.azure.net", credential=credential) if KV_NAME else None
+_kv_client = None
+_secret_cache = {}
+
+def _get_kv_client():
+    global _kv_client
+    if _kv_client is None and KV_NAME:
+        try:
+            credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
+            _kv_client = SecretClient(vault_url=f"https://{KV_NAME}.vault.azure.net", credential=credential)
+        except Exception as e:
+            logging.warning(f"Key Vault init failed: {e}")
+    return _kv_client
 
 def get_secret(name):
-    if kv_client:
-        return kv_client.get_secret(name).value
+    if name in _secret_cache:
+        return _secret_cache[name]
+    client = _get_kv_client()
+    if client:
+        try:
+            val = client.get_secret(name).value
+            _secret_cache[name] = val
+            return val
+        except Exception as e:
+            logging.warning(f"Secret {name} fetch failed: {e}")
     return os.environ.get(name.upper().replace("-", "_"), "")
 
 # --- Lazy connections ---
