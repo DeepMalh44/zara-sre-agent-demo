@@ -1,0 +1,6 @@
+{
+  "name": "order-processing-app",
+  "description": "Order processing application on Azure with SRE agent skills for resiliency assessment. Demonstrates Azure SRE Agent with a real interconnected application spanning AKS, App Service, PostgreSQL, Cosmos DB, Redis, Service Bus, Event Hub, Functions, and Fabric.",
+  "license": "MIT",
+  "skills": ["skills/"]
+}

@@ -1,0 +1,42 @@
+{
+  "application": "Order Processing Platform",
+  "environment": "Development",
+  "subscription_id": "",
+  "resource_group": "rg-order-processing-app",
+  "region": "centralus",
+  "systems": [
+    {
+      "name": "Order Processing App",
+      "criticality": "high",
+      "components": [
+        {"name": "apim-orders-01", "type": "Microsoft.ApiManagement/service", "role": "api-gateway"},
+        {"name": "app-orders-web", "type": "Microsoft.Web/sites", "role": "web-frontend"},
+        {"name": "app-orders-api", "type": "Microsoft.Web/sites", "role": "rest-api"},
+        {"name": "func-order-processor", "type": "Microsoft.Web/sites", "role": "order-processor"},
+        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "microservices"},
+        {"name": "pg-orders-01", "type": "Microsoft.DBforPostgreSQL/flexibleServers", "role": "order-database"},
+        {"name": "cosmos-orders-01", "type": "Microsoft.DocumentDB/databaseAccounts", "role": "product-catalog"},
+        {"name": "redis-orders-01", "type": "Microsoft.Cache/Redis", "role": "session-and-api-cache"},
+        {"name": "sb-orders-01", "type": "Microsoft.ServiceBus/namespaces", "role": "order-queue"},
+        {"name": "eh-orders-01", "type": "Microsoft.EventHub/namespaces", "role": "analytics-events"},
+        {"name": "storders01", "type": "Microsoft.Storage/storageAccounts", "role": "order-receipts"},
+        {"name": "kv-orders-01", "type": "Microsoft.KeyVault/vaults", "role": "secrets-management"}
+      ],
+      "networking": {
+        "vnet": "vnet-orders",
+        "subnets": ["snet-aks", "snet-app", "snet-func", "snet-pe"]
+      },
+      "monitoring": {
+        "log_analytics_workspace": "law-orders-01",
+        "application_insights": "ai-orders-01"
+      },
+      "data_flow": [
+        "User → APIM → app-orders-web → app-orders-api",
+        "app-orders-api → pg-orders-01 (orders), cosmos-orders-01 (products), redis-orders-01 (cache), aks-orders-01 (pricing/inventory/recommendation)",
+        "app-orders-api → sb-orders-01 (order queue)",
+        "sb-orders-01 → func-order-processor → storders01 (receipt) + eh-orders-01 (event)",
+        "eh-orders-01 → Fabric eventstream → sales analytics"
+      ]
+    }
+  ]
+}
