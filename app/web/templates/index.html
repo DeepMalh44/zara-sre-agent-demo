@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Order Processing App</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; }
+        header { background: #0078d4; color: white; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; }
+        header h1 { font-size: 1.4rem; }
+        .status { font-size: 0.85rem; padding: 4px 12px; border-radius: 12px; background: rgba(255,255,255,0.2); }
+        main { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; display: grid; grid-template-columns: 2fr 1fr; gap: 2rem; }
+        .card { background: white; border-radius: 8px; padding: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .card h2 { margin-bottom: 1rem; color: #0078d4; font-size: 1.1rem; }
+        .product { display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid #eee; }
+        .product:last-child { border-bottom: none; }
+        .product-name { font-weight: 500; }
+        .product-price { color: #107c10; font-weight: 600; }
+        button { background: #0078d4; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-size: 0.9rem; }
+        button:hover { background: #106ebe; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .order { padding: 0.5rem 0; border-bottom: 1px solid #eee; font-size: 0.9rem; }
+        .order-id { font-family: monospace; color: #666; }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; }
+        .badge-pending { background: #fff3cd; color: #856404; }
+        .badge-completed { background: #d4edda; color: #155724; }
+        #message { padding: 1rem; margin: 1rem 0; border-radius: 4px; display: none; }
+        .msg-success { background: #d4edda; color: #155724; display: block !important; }
+        .msg-error { background: #f8d7da; color: #721c24; display: block !important; }
+        .loading { opacity: 0.5; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>Order Processing App</h1>
+        <span class="status" id="api-status">Connecting...</span>
+    </header>
+    <main>
+        <div>
+            <div class="card">
+                <h2>Product Catalog</h2>
+                <div id="products"><p>Loading products...</p></div>
+            </div>
+            <div id="message"></div>
+        </div>
+        <div class="card">
+            <h2>Recent Orders</h2>
+            <div id="orders"><p>Loading orders...</p></div>
+        </div>
+    </main>
+    <script>
+        const API = "{{ api_url }}";
+
+        async function loadProducts() {
+            try {
+                const resp = await fetch(`${API}/api/products`);
+                const data = await resp.json();
+                const el = document.getElementById("products");
+                if (!data.products || data.products.length === 0) {
+                    el.innerHTML = "<p>No products found. Run seed script.</p>";
+                    return;
+                }
+                el.innerHTML = data.products.map(p => `
+                    <div class="product">
+                        <div>
+                            <div class="product-name">${p.name}</div>
+                            <div style="color:#666;font-size:0.85rem">${p.category || ''}</div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:1rem">
+                            <span class="product-price">$${(p.basePrice || 0).toFixed(2)}</span>
+                            <button onclick="placeOrder('${p.id}','${p.name}',${p.basePrice||0})">Order</button>
+                        </div>
+                    </div>
+                `).join("");
+                document.getElementById("api-status").textContent = `API: OK (${data.source})`;
+            } catch(e) {
+                document.getElementById("products").innerHTML = `<p style="color:red">Failed to load: ${e.message}</p>`;
+                document.getElementById("api-status").textContent = "API: Error";
+            }
+        }
+
+        async function loadOrders() {
+            try {
+                const resp = await fetch(`${API}/api/orders`);
+                const data = await resp.json();
+                const el = document.getElementById("orders");
+                if (!data || data.length === 0) { el.innerHTML = "<p>No orders yet.</p>"; return; }
+                el.innerHTML = data.map(o => `
+                    <div class="order">
+                        <span class="order-id">${o.orderId.substring(0,8)}...</span>
+                        $${o.total.toFixed(2)}
+                        <span class="badge badge-${o.status}">${o.status}</span>
+                    </div>
+                `).join("");
+            } catch(e) {
+                document.getElementById("orders").innerHTML = "<p>Failed to load orders.</p>";
+            }
+        }
+
+        async function placeOrder(productId, name, price) {
+            const msg = document.getElementById("message");
+            try {
+                const resp = await fetch(`${API}/api/orders`, {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        customerId: "demo-user",
+                        items: [{productId, name, price, quantity: 1}]
+                    })
+                });
+                const data = await resp.json();
+                if (resp.ok) {
+                    msg.className = "msg-success";
+                    msg.textContent = `Order ${data.orderId.substring(0,8)}... created — $${data.total.toFixed(2)}`;
+                    setTimeout(loadOrders, 1000);
+                } else {
+                    msg.className = "msg-error";
+                    msg.textContent = data.error || "Order failed";
+                }
+            } catch(e) {
+                msg.className = "msg-error";
+                msg.textContent = `Error: ${e.message}`;
+            }
+        }
+
+        loadProducts();
+        loadOrders();
+        setInterval(loadOrders, 10000);
+    </script>
+</body>
+</html>

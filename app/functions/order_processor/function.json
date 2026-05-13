@@ -1,0 +1,12 @@
+{
+  "scriptFile": "function_app.py",
+  "bindings": [
+    {
+      "name": "msg",
+      "type": "serviceBusTrigger",
+      "direction": "in",
+      "queueName": "orders-new",
+      "connection": "SB_CONNECTION_STRING"
+    }
+  ]
+}

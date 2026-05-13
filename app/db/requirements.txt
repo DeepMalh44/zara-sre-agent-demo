@@ -1,0 +1,4 @@
+psycopg2-binary
+azure-cosmos
+azure-identity
+azure-keyvault-secrets

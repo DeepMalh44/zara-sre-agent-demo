@@ -1,0 +1,7 @@
+azure-functions
+azure-servicebus
+azure-identity
+azure-keyvault-secrets
+azure-storage-blob
+azure-eventhub
+psycopg2-binary

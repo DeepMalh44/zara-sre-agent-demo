@@ -1,0 +1,75 @@
+import os, json, logging, uuid
+from datetime import datetime, timezone
+import azure.functions as func
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+from azure.storage.blob import BlobServiceClient
+from azure.eventhub import EventHubProducerClient, EventData
+import psycopg2
+
+app = func.FunctionApp()
+
+KV_NAME = os.environ.get("KEY_VAULT_NAME", "")
+credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
+kv_client = SecretClient(vault_url=f"https://{KV_NAME}.vault.azure.net", credential=credential) if KV_NAME else None
+
+def get_secret(name):
+    if kv_client:
+        return kv_client.get_secret(name).value
+    return os.environ.get(name.upper().replace("-", "_"), "")
+
+@app.service_bus_queue_trigger(arg_name="msg", queue_name="orders-new", connection="SB_CONNECTION_STRING")
+def process_order(msg: func.ServiceBusMessage):
+    """Process an order: update status, generate receipt, publish event."""
+    body = msg.get_body().decode("utf-8")
+    order = json.loads(body)
+    order_id = order.get("orderId", "unknown")
+
+    logging.info(f"Processing order {order_id}")
+
+    try:
+        # 1. Update order status in PostgreSQL
+        conn = psycopg2.connect(get_secret("postgres-connection-string"))
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("UPDATE orders SET status = 'completed', completed_at = %s WHERE id = %s",
+                       (datetime.now(timezone.utc), order_id))
+        conn.close()
+        logging.info(f"Order {order_id} status updated to completed")
+
+        # 2. Generate receipt and save to blob storage
+        receipt = {
+            "receiptId": str(uuid.uuid4()),
+            "orderId": order_id,
+            "customerId": order.get("customerId"),
+            "items": order.get("items", []),
+            "total": order.get("total", 0),
+            "processedAt": datetime.now(timezone.utc).isoformat(),
+            "status": "completed"
+        }
+
+        storage_conn = f"DefaultEndpointsProtocol=https;AccountName={os.environ.get('STORAGE_ACCOUNT_NAME', '')};AccountKey={os.environ.get('STORAGE_ACCOUNT_KEY', '')}"
+        blob_client = BlobServiceClient.from_connection_string(storage_conn)
+        container = blob_client.get_container_client("order-receipts")
+        blob_name = f"{order_id}.json"
+        container.upload_blob(blob_name, json.dumps(receipt, indent=2), overwrite=True)
+        logging.info(f"Receipt saved: order-receipts/{blob_name}")
+
+        # 3. Publish event to Event Hub
+        eh_conn = get_secret("eh-connection-string")
+        if eh_conn:
+            producer = EventHubProducerClient.from_connection_string(eh_conn, eventhub_name="order-events")
+            with producer:
+                batch = producer.create_batch()
+                batch.add(EventData(json.dumps({
+                    "eventType": "OrderCompleted",
+                    "orderId": order_id,
+                    "total": order.get("total", 0),
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                })))
+                producer.send_batch(batch)
+            logging.info(f"Event published for order {order_id}")
+
+    except Exception as e:
+        logging.error(f"Failed to process order {order_id}: {e}")
+        raise
