@@ -15,7 +15,8 @@ spec:
     spec:
       containers:
       - name: pricing
-        image: ghcr.io/abmir_microsoft/order-processing-app/pricing-svc:latest
+        image: hashicorp/http-echo:latest
+        args: ["-text={\"price\":49.99,\"period\":\"standard\",\"markup\":1.0}", "-listen=:5001"]
         ports:
         - containerPort: 5001
         resources:
@@ -27,13 +28,13 @@ spec:
             memory: "256Mi"
         livenessProbe:
           httpGet:
-            path: /health
+            path: /
             port: 5001
           initialDelaySeconds: 5
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /health
+            path: /
             port: 5001
           initialDelaySeconds: 3
           periodSeconds: 5
@@ -76,7 +77,8 @@ spec:
     spec:
       containers:
       - name: inventory
-        image: ghcr.io/abmir_microsoft/order-processing-app/inventory-svc:latest
+        image: hashicorp/http-echo:latest
+        args: ["-text={\"stock\":42,\"available\":true,\"warehouse\":\"centralus-01\"}", "-listen=:5002"]
         ports:
         - containerPort: 5002
         resources:
@@ -88,13 +90,13 @@ spec:
             memory: "256Mi"
         livenessProbe:
           httpGet:
-            path: /health
+            path: /
             port: 5002
           initialDelaySeconds: 5
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /health
+            path: /
             port: 5002
           initialDelaySeconds: 3
           periodSeconds: 5
@@ -137,7 +139,8 @@ spec:
     spec:
       containers:
       - name: recommendation
-        image: ghcr.io/abmir_microsoft/order-processing-app/recommendation-svc:latest
+        image: hashicorp/http-echo:latest
+        args: ["-text={\"recommendations\":[{\"name\":\"Cloud Architecture Patterns\",\"score\":0.8}]}", "-listen=:5003"]
         ports:
         - containerPort: 5003
         # Intentional gaps: no resource requests/limits, no probes, no PDB
