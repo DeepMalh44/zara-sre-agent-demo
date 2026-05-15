@@ -24,40 +24,72 @@ resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
         name: 'snet-app'
         properties: {
           addressPrefix: '10.0.2.0/24'
+          networkSecurityGroup: { id: nsg.id }
+          natGateway: { id: natGateway.id }
           delegations: [{ name: 'appservice', properties: { serviceName: 'Microsoft.Web/serverFarms' } }]
+          serviceEndpoints: [
+            { service: 'Microsoft.Storage' }
+            { service: 'Microsoft.KeyVault' }
+            // Microsoft.ServiceBus removed — SB Standard only supports IP firewall, not VNet rules.
+            // SB traffic routes through NAT Gateway; IP allow rule handles access.
+            { service: 'Microsoft.EventHub' }
+            { service: 'Microsoft.AzureCosmosDB' }
+          ]
         }
       }
       {
         name: 'snet-func'
         properties: {
           addressPrefix: '10.0.3.0/24'
+          networkSecurityGroup: { id: nsg.id }
+          natGateway: { id: natGateway.id }
           delegations: [{ name: 'funcservice', properties: { serviceName: 'Microsoft.Web/serverFarms' } }]
+          serviceEndpoints: [
+            { service: 'Microsoft.Storage' }
+            { service: 'Microsoft.KeyVault' }
+            // Microsoft.ServiceBus removed — same reason as snet-app
+            { service: 'Microsoft.EventHub' }
+            { service: 'Microsoft.AzureCosmosDB' }
+          ]
         }
       }
       {
         name: 'snet-pe'
         properties: {
           addressPrefix: '10.0.4.0/24'
+          networkSecurityGroup: { id: nsg.id }
         }
       }
     ]
   }
 }
 
-resource nsgAks 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
-  name: 'nsg-aks'
+// NAT Gateway for VNet outbound internet access
+resource natGatewayPip 'Microsoft.Network/publicIPAddresses@2023-09-01' = {
+  name: 'pip-nat-orders'
   location: location
-  properties: { securityRules: [] }
+  sku: { name: 'Standard' }
+  properties: { publicIPAllocationMethod: 'Static' }
+  zones: ['1', '2', '3']
 }
 
-// Intentional gap: overly permissive NSG for demo (agent should flag this)
-resource nsgApp 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
-  name: 'nsg-app'
+resource natGateway 'Microsoft.Network/natGateways@2023-09-01' = {
+  name: 'nat-orders'
+  location: location
+  sku: { name: 'Standard' }
+  properties: {
+    idleTimeoutInMinutes: 4
+    publicIpAddresses: [{ id: natGatewayPip.id }]
+  }
+}
+
+resource nsg 'Microsoft.Network/networkSecurityGroups@2023-09-01' = {
+  name: 'nsg-orders'
   location: location
   properties: {
     securityRules: [
       {
-        name: 'AllowAllHTTPS'
+        name: 'AllowHTTPS'
         properties: {
           priority: 100
           direction: 'Inbound'
@@ -94,6 +126,86 @@ resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
 }
 
 // ============================================================
+// AZURE MONITOR PRIVATE LINK SCOPE (AMPLS)
+// ============================================================
+
+resource ampls 'microsoft.insights/privateLinkScopes@2021-07-01-preview' = {
+  name: 'ampls-orders'
+  location: 'global'
+  properties: {
+    accessModeSettings: {
+      queryAccessMode: 'Open'
+      ingestionAccessMode: 'Open'
+    }
+  }
+}
+
+resource amplsScopedAi 'Microsoft.Insights/privateLinkScopes/scopedResources@2021-07-01-preview' = {
+  parent: ampls
+  name: 'ai-orders-01'
+  properties: { linkedResourceId: appInsights.id }
+}
+
+resource amplsScopedLaw 'Microsoft.Insights/privateLinkScopes/scopedResources@2021-07-01-preview' = {
+  parent: ampls
+  name: 'law-orders-01'
+  properties: { linkedResourceId: law.id }
+}
+
+// AMPLS Private Endpoint in snet-pe
+resource amplsPe 'Microsoft.Network/privateEndpoints@2023-09-01' = {
+  name: 'pe-ampls-orders'
+  location: location
+  properties: {
+    subnet: { id: vnet.properties.subnets[3].id } // snet-pe
+    privateLinkServiceConnections: [
+      {
+        name: 'ampls-connection'
+        properties: {
+          privateLinkServiceId: ampls.id
+          groupIds: ['azuremonitor']
+        }
+      }
+    ]
+  }
+}
+
+// AMPLS Private DNS Zones + VNet links
+var amplsDnsZones = [
+  'privatelink.monitor.azure.com'
+  'privatelink.oms.opinsights.azure.com'
+  'privatelink.ods.opinsights.azure.com'
+  'privatelink.agentsvc.azure-automation.net'
+  'privatelink.blob.core.windows.net'
+]
+
+resource amplsDns 'Microsoft.Network/privateDnsZones@2020-06-01' = [for zone in amplsDnsZones: {
+  name: zone
+  location: 'global'
+}]
+
+resource amplsDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = [for (zone, i) in amplsDnsZones: {
+  parent: amplsDns[i]
+  name: 'link-vnet-orders'
+  location: 'global'
+  properties: {
+    virtualNetwork: { id: vnet.id }
+    registrationEnabled: false
+  }
+}]
+
+resource amplsDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2023-09-01' = {
+  parent: amplsPe
+  name: 'ampls-dns-group'
+  properties: {
+    privateDnsZoneConfigs: [for (zone, i) in amplsDnsZones: {
+      name: replace(zone, '.', '-')
+      properties: { privateDnsZoneId: amplsDns[i].id }
+    }]
+  }
+}
+
+// ============================================================
 // IDENTITY
 // ============================================================
 
@@ -115,7 +227,14 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableRbacAuthorization: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 7
-    networkAcls: { defaultAction: 'Allow' } // Intentional gap: should be Deny with VNet rules
+    networkAcls: {
+      defaultAction: 'Deny'
+      bypass: 'AzureServices'
+      virtualNetworkRules: [
+        { id: vnet.properties.subnets[1].id } // snet-app
+        { id: vnet.properties.subnets[2].id } // snet-func
+      ]
+    }
   }
 }
 
@@ -141,8 +260,16 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-01-01' = {
   kind: 'StorageV2'
   properties: {
     minimumTlsVersion: 'TLS1_2'
-    allowSharedKeyAccess: true
+    allowSharedKeyAccess: false // MCAP policy: no key-based auth
     supportsHttpsTrafficOnly: true
+    networkAcls: {
+      defaultAction: 'Deny'
+      bypass: 'AzureServices'
+      virtualNetworkRules: [
+        { id: vnet.properties.subnets[1].id, action: 'Allow' } // snet-app
+        { id: vnet.properties.subnets[2].id, action: 'Allow' } // snet-func
+      ]
+    }
   }
 }
 
@@ -156,12 +283,42 @@ resource receiptContainer 'Microsoft.Storage/storageAccounts/blobServices/contai
   name: 'order-receipts'
 }
 
-// Storage role: app identity gets Blob Data Contributor
+// Storage roles: app identity gets Blob Data Owner + Queue/Table Contributor (MCAP: no key access)
 resource storageRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(storage.id, appIdentity.id, 'Storage Blob Data Contributor')
+  name: guid(storage.id, appIdentity.id, 'Storage Blob Data Owner')
   scope: storage
   properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b')
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource storageQueueRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storage.id, appIdentity.id, 'Storage Queue Data Contributor')
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '974c5e8b-45b9-4653-ba55-5f855dd0fb88')
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource storageTableRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storage.id, appIdentity.id, 'Storage Table Data Contributor')
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource storageAcctRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storage.id, appIdentity.id, 'Storage Account Contributor')
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '17d1049b-9a84-46fb-8f53-869881c3d3ab')
     principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
@@ -182,6 +339,20 @@ resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2023-06-01-preview'
     storage: { storageSizeGB: 32 }
     backup: { backupRetentionDays: 7, geoRedundantBackup: 'Disabled' }
     highAvailability: { mode: 'Disabled' }
+    network: {
+      publicNetworkAccess: 'Enabled' // Required for VNet rules; use 'Disabled' with private endpoint
+      delegatedSubnetResourceId: null
+    }
+  }
+}
+
+// PostgreSQL firewall: allow only NAT Gateway IP
+resource pgFirewallNat 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2023-06-01-preview' = {
+  parent: postgres
+  name: 'AllowNatGateway'
+  properties: {
+    startIpAddress: natGatewayPip.properties.ipAddress
+    endIpAddress: natGatewayPip.properties.ipAddress
   }
 }
 
@@ -212,6 +383,12 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2023-09-15' = {
     capabilities: [{ name: 'EnableServerless' }]
     locations: [{ locationName: location, failoverPriority: 0 }]
     consistencyPolicy: { defaultConsistencyLevel: 'Session' }
+    publicNetworkAccess: 'Enabled' // Will be locked down to VNet via isVirtualNetworkFilterEnabled
+    isVirtualNetworkFilterEnabled: true
+    virtualNetworkRules: [
+      { id: vnet.properties.subnets[1].id, ignoreMissingVNetServiceEndpoint: false }
+      { id: vnet.properties.subnets[2].id, ignoreMissingVNetServiceEndpoint: false }
+    ]
   }
 }
 
@@ -263,6 +440,17 @@ resource redis 'Microsoft.Cache/redis@2023-08-01' = {
     sku: { name: 'Basic', family: 'C', capacity: 0 } // Intentional gap: Basic = no SLA
     enableNonSslPort: false
     minimumTlsVersion: '1.2'
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+// Redis firewall: allow only NAT Gateway IP
+resource redisFirewall 'Microsoft.Cache/redis/firewallRules@2023-08-01' = {
+  parent: redis
+  name: 'AllowNatGateway'
+  properties: {
+    startIP: natGatewayPip.properties.ipAddress
+    endIP: natGatewayPip.properties.ipAddress
   }
 }
 
@@ -281,7 +469,25 @@ resource redisSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
 resource serviceBus 'Microsoft.ServiceBus/namespaces@2022-10-01-preview' = {
   name: 'sb-orders-${suffix}'
   location: location
-  sku: { name: 'Basic', tier: 'Basic' }
+  sku: { name: 'Standard', tier: 'Standard' }
+  properties: {
+    disableLocalAuth: true // MCAP policy: identity-based auth only
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+// SB IP firewall: allow only NAT Gateway IP (Standard tier supports IP rules)
+resource sbNetworkRuleSet 'Microsoft.ServiceBus/namespaces/networkRuleSets@2022-10-01-preview' = {
+  parent: serviceBus
+  name: 'default'
+  properties: {
+    defaultAction: 'Deny'
+    trustedServiceAccessEnabled: true
+    publicNetworkAccess: 'Enabled'
+    ipRules: [
+      { ipMask: natGatewayPip.properties.ipAddress, action: 'Allow' }
+    ]
+  }
 }
 
 resource sbQueue 'Microsoft.ServiceBus/namespaces/queues@2022-10-01-preview' = {
@@ -294,11 +500,27 @@ resource sbQueue 'Microsoft.ServiceBus/namespaces/queues@2022-10-01-preview' = {
   }
 }
 
-resource sbSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
-  parent: keyVault
-  name: 'sb-connection-string'
+// MCAP: SB connection string secret removed — disableLocalAuth blocks listKeys.
+// App uses identity-based auth via SB_CONNECTION_STRING__fullyQualifiedNamespace.
+
+// SB role: MI gets Data Sender + Data Receiver
+resource sbSenderRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(serviceBus.id, appIdentity.id, 'Azure Service Bus Data Sender')
+  scope: serviceBus
   properties: {
-    value: listKeys('${serviceBus.id}/AuthorizationRules/RootManageSharedAccessKey', serviceBus.apiVersion).primaryConnectionString
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource sbReceiverRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(serviceBus.id, appIdentity.id, 'Azure Service Bus Data Receiver')
+  scope: serviceBus
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0')
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
@@ -309,7 +531,26 @@ resource sbSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
 resource eventHub 'Microsoft.EventHub/namespaces@2023-01-01-preview' = {
   name: 'eh-orders-${suffix}'
   location: location
-  sku: { name: 'Basic', tier: 'Basic', capacity: 1 }
+  sku: { name: 'Standard', tier: 'Standard', capacity: 1 }
+  properties: {
+    disableLocalAuth: true // MCAP policy: identity-based auth only
+    publicNetworkAccess: 'Enabled'
+  }
+}
+
+// EH VNet rules (Standard tier supports network rules)
+resource ehNetworkRuleSet 'Microsoft.EventHub/namespaces/networkRuleSets@2023-01-01-preview' = {
+  parent: eventHub
+  name: 'default'
+  properties: {
+    defaultAction: 'Deny'
+    trustedServiceAccessEnabled: true
+    publicNetworkAccess: 'Enabled'
+    virtualNetworkRules: [
+      { subnet: { id: vnet.properties.subnets[1].id }, ignoreMissingVnetServiceEndpoint: false }
+      { subnet: { id: vnet.properties.subnets[2].id }, ignoreMissingVnetServiceEndpoint: false }
+    ]
+  }
 }
 
 resource ehHub 'Microsoft.EventHub/namespaces/eventhubs@2023-01-01-preview' = {
@@ -321,11 +562,17 @@ resource ehHub 'Microsoft.EventHub/namespaces/eventhubs@2023-01-01-preview' = {
   }
 }
 
-resource ehSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
-  parent: keyVault
-  name: 'eh-connection-string'
+// MCAP: EH connection string secret removed — disableLocalAuth blocks listKeys.
+// App uses identity-based auth via DefaultAzureCredential.
+
+// EH role: MI gets Data Sender
+resource ehSenderRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(eventHub.id, appIdentity.id, 'Azure Event Hubs Data Sender')
+  scope: eventHub
   properties: {
-    value: listKeys('${eventHub.id}/AuthorizationRules/RootManageSharedAccessKey', eventHub.apiVersion).primaryConnectionString
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2b629674-e913-4c01-ae53-ef4638d8f975')
+    principalId: appIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
@@ -350,13 +597,15 @@ resource webApp 'Microsoft.Web/sites@2023-01-01' = {
     serverFarmId: appPlan.id
     siteConfig: {
       linuxFxVersion: 'PYTHON|3.11'
-      alwaysOn: false // Intentional gap: AlwaysOn should be true for production
+      alwaysOn: true
       appSettings: [
         { name: 'API_URL', value: 'https://app-orders-api-${suffix}.azurewebsites.net' }
         { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
       ]
     }
     httpsOnly: true
+    virtualNetworkSubnetId: vnet.properties.subnets[1].id // snet-app
+    vnetRouteAllEnabled: true
   }
 }
 
@@ -369,7 +618,7 @@ resource apiApp 'Microsoft.Web/sites@2023-01-01' = {
     serverFarmId: appPlan.id
     siteConfig: {
       linuxFxVersion: 'PYTHON|3.11'
-      alwaysOn: false // Intentional gap
+      alwaysOn: true
       appSettings: [
         { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
         { name: 'KEY_VAULT_NAME', value: keyVault.name }
@@ -380,14 +629,9 @@ resource apiApp 'Microsoft.Web/sites@2023-01-01' = {
       ]
     }
     httpsOnly: true
+    virtualNetworkSubnetId: vnet.properties.subnets[1].id // snet-app
+    vnetRouteAllEnabled: true
   }
-}
-
-// VNet integration for API app
-resource apiVnetIntegration 'Microsoft.Web/sites/networkConfig@2023-01-01' = {
-  parent: apiApp
-  name: 'virtualNetwork'
-  properties: { subnetResourceId: vnet.properties.subnets[1].id }
 }
 
 // ============================================================
@@ -397,7 +641,7 @@ resource apiVnetIntegration 'Microsoft.Web/sites/networkConfig@2023-01-01' = {
 resource funcPlan 'Microsoft.Web/serverfarms@2023-01-01' = {
   name: 'plan-orders-func'
   location: location
-  sku: { name: 'Y1', tier: 'Dynamic' }
+  sku: { name: 'S1', tier: 'Standard' }
   kind: 'functionapp'
   properties: { reserved: true }
 }
@@ -411,8 +655,12 @@ resource funcApp 'Microsoft.Web/sites@2023-01-01' = {
     serverFarmId: funcPlan.id
     siteConfig: {
       linuxFxVersion: 'PYTHON|3.11'
+      alwaysOn: true
       appSettings: [
-        { name: 'AzureWebJobsStorage', value: 'DefaultEndpointsProtocol=https;AccountName=${storage.name};AccountKey=${storage.listKeys().keys[0].value}' }
+        // MCAP: identity-based storage (no key access)
+        { name: 'AzureWebJobsStorage__accountName', value: storage.name }
+        { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
+        { name: 'AzureWebJobsStorage__clientId', value: appIdentity.properties.clientId }
         { name: 'FUNCTIONS_EXTENSION_VERSION', value: '~4' }
         { name: 'FUNCTIONS_WORKER_RUNTIME', value: 'python' }
         // Intentional gap: no App Insights connected (agent should flag this)
@@ -421,6 +669,8 @@ resource funcApp 'Microsoft.Web/sites@2023-01-01' = {
       ]
     }
     httpsOnly: true
+    virtualNetworkSubnetId: vnet.properties.subnets[2].id // snet-func
+    vnetRouteAllEnabled: true
   }
 }
 
@@ -436,6 +686,12 @@ resource aks 'Microsoft.ContainerService/managedClusters@2024-01-01' = {
     dnsPrefix: 'aks-orders-${suffix}'
     kubernetesVersion: '1.34.6'
     autoUpgradeProfile: { upgradeChannel: 'none' } // Intentional gap: no auto-upgrade
+    apiServerAccessProfile: {
+      authorizedIPRanges: [
+        '99.45.2.46/32'       // Admin workstation
+        natGatewayPip.properties.ipAddress // NAT Gateway for VNet apps
+      ]
+    }
     networkProfile: {
       networkPlugin: 'azure'
       networkPolicy: null // Intentional gap: no network policy

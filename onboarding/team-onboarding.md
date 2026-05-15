@@ -12,13 +12,12 @@
 - [ ] Add `rg-order-processing-app` as managed resource
 - [ ] Agent MI gets: Reader + Monitoring Contributor on the RG
 
-### 2. Import Skill
-- [ ] Plugins → Manage marketplaces → Add: `abmir_microsoft/order-processing-app`
-- [ ] Install: `resiliency-assessment`
+### 2. Import Skill Plugin
+- [ ] Builder → Plugins → Manage marketplaces → Add: `abmir_microsoft/order-processing-app`
+- [ ] Install skill: `resiliency-assessment`
 
 ### 3. Upload Knowledge Sources
-- [ ] Upload `knowledge/our-standards.md`
-- [ ] Upload `config/inventory.json`
+- [ ] Upload `config/inventory.json` (resource inventory with real names and architecture)
 
 ### 4. Add Connectors
 - [ ] Log Analytics: `law-orders-01`

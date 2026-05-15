@@ -1,41 +1,67 @@
 {
   "application": "Order Processing Platform",
-  "environment": "Development",
-  "subscription_id": "",
+  "environment": "Production",
+  "subscription_id": "f0d2c784-7d0e-4782-b092-cfe836ad97e5",
+  "subscription_name": "ME-MngEnvMCAP804209-abmir-5",
   "resource_group": "rg-order-processing-app",
   "region": "centralus",
+  "suffix": "r6gb4a3yeuz6y",
   "systems": [
     {
       "name": "Order Processing App",
       "criticality": "high",
       "components": [
-        {"name": "apim-orders-01", "type": "Microsoft.ApiManagement/service", "role": "api-gateway"},
-        {"name": "app-orders-web", "type": "Microsoft.Web/sites", "role": "web-frontend"},
-        {"name": "app-orders-api", "type": "Microsoft.Web/sites", "role": "rest-api"},
-        {"name": "func-order-processor", "type": "Microsoft.Web/sites", "role": "order-processor"},
-        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "microservices"},
-        {"name": "pg-orders-01", "type": "Microsoft.DBforPostgreSQL/flexibleServers", "role": "order-database"},
-        {"name": "cosmos-orders-01", "type": "Microsoft.DocumentDB/databaseAccounts", "role": "product-catalog"},
-        {"name": "redis-orders-01", "type": "Microsoft.Cache/Redis", "role": "session-and-api-cache"},
-        {"name": "sb-orders-01", "type": "Microsoft.ServiceBus/namespaces", "role": "order-queue"},
-        {"name": "eh-orders-01", "type": "Microsoft.EventHub/namespaces", "role": "analytics-events"},
-        {"name": "storders01", "type": "Microsoft.Storage/storageAccounts", "role": "order-receipts"},
-        {"name": "kv-orders-01", "type": "Microsoft.KeyVault/vaults", "role": "secrets-management"}
+        {"name": "apim-orders-r6gb4a3yeuz6y", "type": "Microsoft.ApiManagement/service", "role": "api-gateway", "sku": "Consumption", "status": "deployed-not-wired"},
+        {"name": "app-orders-web-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "web-frontend", "sku": "S1", "runtime": "Python 3.11"},
+        {"name": "app-orders-api-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "rest-api", "sku": "S1", "runtime": "Python 3.11"},
+        {"name": "func-orders-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "order-processor", "sku": "S1", "runtime": "Python 3.11", "trigger": "ServiceBus"},
+        {"name": "plan-orders", "type": "Microsoft.Web/serverfarms", "role": "app-service-plan", "sku": "S1", "hosts": ["app-orders-web-r6gb4a3yeuz6y", "app-orders-api-r6gb4a3yeuz6y"]},
+        {"name": "plan-orders-func", "type": "Microsoft.Web/serverfarms", "role": "function-plan", "sku": "S1", "hosts": ["func-orders-r6gb4a3yeuz6y"]},
+        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "microservices", "sku": "Free", "nodeCount": 2, "vmSize": "Standard_D2s_v5"},
+        {"name": "pg-orders-r6gb4a3yeuz6y", "type": "Microsoft.DBforPostgreSQL/flexibleServers", "role": "order-database", "sku": "Burstable_B1ms", "version": "16", "database": "ordersdb"},
+        {"name": "cosmos-orders-r6gb4a3yeuz6y", "type": "Microsoft.DocumentDB/databaseAccounts", "role": "product-catalog", "sku": "Serverless", "database": "catalog", "containers": ["products", "categories"]},
+        {"name": "redis-orders-r6gb4a3yeuz6y", "type": "Microsoft.Cache/Redis", "role": "product-cache", "sku": "Basic_C0"},
+        {"name": "sb-orders-r6gb4a3yeuz6y", "type": "Microsoft.ServiceBus/namespaces", "role": "order-queue", "sku": "Standard", "queues": ["orders-new"]},
+        {"name": "eh-orders-r6gb4a3yeuz6y", "type": "Microsoft.EventHub/namespaces", "role": "analytics-events", "sku": "Standard", "hubs": ["order-events"]},
+        {"name": "stordersr6gb4a3yeuz6y", "type": "Microsoft.Storage/storageAccounts", "role": "order-receipts", "sku": "Standard_LRS", "containers": ["order-receipts"]},
+        {"name": "kv-orders-r6gb4a3yeuz6y", "type": "Microsoft.KeyVault/vaults", "role": "secrets-management", "authMode": "RBAC"}
       ],
+      "identity": {
+        "name": "id-orders-app",
+        "type": "UserAssigned",
+        "clientId": "8a8c9b34-9779-4d5c-957f-eecfbe7c11a8",
+        "principalId": "82394528-1903-4fc4-b024-7fe23fee2b87"
+      },
       "networking": {
         "vnet": "vnet-orders",
-        "subnets": ["snet-aks", "snet-app", "snet-func", "snet-pe"]
+        "addressSpace": "10.0.0.0/16",
+        "subnets": {
+          "snet-aks": {"cidr": "10.0.1.0/24", "purpose": "AKS cluster"},
+          "snet-app": {"cidr": "10.0.2.0/24", "purpose": "Web + API apps", "delegated": "Microsoft.Web/serverFarms"},
+          "snet-func": {"cidr": "10.0.3.0/24", "purpose": "Function App", "delegated": "Microsoft.Web/serverFarms"},
+          "snet-pe": {"cidr": "10.0.4.0/24", "purpose": "Private Endpoints"}
+        },
+        "natGateway": "nat-orders",
+        "natGatewayIp": "172.168.157.94",
+        "nsg": "nsg-orders"
       },
       "monitoring": {
         "log_analytics_workspace": "law-orders-01",
-        "application_insights": "ai-orders-01"
+        "log_analytics_workspace_id": "ab113a25-5e19-4f20-a79e-c41af56e3e43",
+        "application_insights": "ai-orders-01",
+        "diagnostic_settings": "send-to-law (all resources)"
       },
+      "aks_microservices": [
+        {"name": "pricing-svc", "replicas": 2, "port": 5001, "bestPractices": true},
+        {"name": "inventory-svc", "replicas": 2, "port": 5002, "bestPractices": true},
+        {"name": "recommendation-svc", "replicas": 2, "port": 5003, "bestPractices": false, "gaps": ["no-resource-limits", "no-probes", "no-pdb"]}
+      ],
       "data_flow": [
-        "User → APIM → app-orders-web → app-orders-api",
-        "app-orders-api → pg-orders-01 (orders), cosmos-orders-01 (products), redis-orders-01 (cache), aks-orders-01 (pricing/inventory/recommendation)",
-        "app-orders-api → sb-orders-01 (order queue)",
-        "sb-orders-01 → func-order-processor → storders01 (receipt) + eh-orders-01 (event)",
-        "eh-orders-01 → Fabric eventstream → sales analytics"
+        "User → app-orders-web-r6gb4a3yeuz6y → app-orders-api-r6gb4a3yeuz6y",
+        "app-orders-api → redis-orders-r6gb4a3yeuz6y (product cache, 5-min TTL) → cosmos-orders-r6gb4a3yeuz6y (catalog fallback)",
+        "app-orders-api → pg-orders-r6gb4a3yeuz6y (create order, status=pending) → sb-orders-r6gb4a3yeuz6y (async message to orders-new queue)",
+        "sb-orders-r6gb4a3yeuz6y → func-orders-r6gb4a3yeuz6y (trigger) → pg update (status=completed) + stordersr6gb4a3yeuz6y (receipt blob) + eh-orders-r6gb4a3yeuz6y (OrderCompleted event)",
+        "eh-orders-r6gb4a3yeuz6y → [NOT YET] Fabric eventstream → sales analytics dashboard"
       ]
     }
   ]

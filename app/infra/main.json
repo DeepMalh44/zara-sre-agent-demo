@@ -1,0 +1,1178 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.42.1.51946",
+      "templateHash": "11925669450005541353"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "centralus",
+      "metadata": {
+        "description": "Azure region for all resources"
+      }
+    },
+    "suffix": {
+      "type": "string",
+      "defaultValue": "[uniqueString(resourceGroup().id)]",
+      "metadata": {
+        "description": "Unique suffix for globally unique names"
+      }
+    }
+  },
+  "variables": {
+    "amplsDnsZones": [
+      "privatelink.monitor.azure.com",
+      "privatelink.oms.opinsights.azure.com",
+      "privatelink.ods.opinsights.azure.com",
+      "privatelink.agentsvc.azure-automation.net",
+      "privatelink.blob.core.windows.net"
+    ]
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-09-01",
+      "name": "vnet-orders",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.0.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "snet-aks",
+            "properties": {
+              "addressPrefix": "10.0.1.0/24"
+            }
+          },
+          {
+            "name": "snet-app",
+            "properties": {
+              "addressPrefix": "10.0.2.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-orders')]"
+              },
+              "natGateway": {
+                "id": "[resourceId('Microsoft.Network/natGateways', 'nat-orders')]"
+              },
+              "delegations": [
+                {
+                  "name": "appservice",
+                  "properties": {
+                    "serviceName": "Microsoft.Web/serverFarms"
+                  }
+                }
+              ],
+              "serviceEndpoints": [
+                {
+                  "service": "Microsoft.Storage"
+                },
+                {
+                  "service": "Microsoft.KeyVault"
+                },
+                {
+                  "service": "Microsoft.ServiceBus"
+                },
+                {
+                  "service": "Microsoft.EventHub"
+                },
+                {
+                  "service": "Microsoft.Sql"
+                },
+                {
+                  "service": "Microsoft.AzureCosmosDB"
+                }
+              ]
+            }
+          },
+          {
+            "name": "snet-func",
+            "properties": {
+              "addressPrefix": "10.0.3.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-orders')]"
+              },
+              "natGateway": {
+                "id": "[resourceId('Microsoft.Network/natGateways', 'nat-orders')]"
+              },
+              "delegations": [
+                {
+                  "name": "funcservice",
+                  "properties": {
+                    "serviceName": "Microsoft.Web/serverFarms"
+                  }
+                }
+              ],
+              "serviceEndpoints": [
+                {
+                  "service": "Microsoft.Storage"
+                },
+                {
+                  "service": "Microsoft.KeyVault"
+                },
+                {
+                  "service": "Microsoft.ServiceBus"
+                },
+                {
+                  "service": "Microsoft.EventHub"
+                },
+                {
+                  "service": "Microsoft.Sql"
+                },
+                {
+                  "service": "Microsoft.AzureCosmosDB"
+                }
+              ]
+            }
+          },
+          {
+            "name": "snet-pe",
+            "properties": {
+              "addressPrefix": "10.0.4.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-orders')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/natGateways', 'nat-orders')]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2023-09-01",
+      "name": "pip-nat-orders",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      },
+      "zones": [
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/natGateways",
+      "apiVersion": "2023-09-01",
+      "name": "nat-orders",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "idleTimeoutInMinutes": 4,
+        "publicIpAddresses": [
+          {
+            "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders')]"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-09-01",
+      "name": "nsg-orders",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "AllowHTTPS",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "443"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2022-10-01",
+      "name": "law-orders-01",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        },
+        "retentionInDays": 30
+      }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "ai-orders-01",
+      "location": "[parameters('location')]",
+      "kind": "web",
+      "properties": {
+        "Application_Type": "web",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01')]"
+      ]
+    },
+    {
+      "type": "microsoft.insights/privateLinkScopes",
+      "apiVersion": "2021-07-01-preview",
+      "name": "ampls-orders",
+      "location": "global",
+      "properties": {
+        "accessModeSettings": {
+          "queryAccessMode": "Open",
+          "ingestionAccessMode": "Open"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/privateLinkScopes/scopedResources",
+      "apiVersion": "2021-07-01-preview",
+      "name": "[format('{0}/{1}', 'ampls-orders', 'ai-orders-01')]",
+      "properties": {
+        "linkedResourceId": "[resourceId('Microsoft.Insights/components', 'ai-orders-01')]"
+      },
+      "dependsOn": [
+        "[resourceId('microsoft.insights/privateLinkScopes', 'ampls-orders')]",
+        "[resourceId('Microsoft.Insights/components', 'ai-orders-01')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/privateLinkScopes/scopedResources",
+      "apiVersion": "2021-07-01-preview",
+      "name": "[format('{0}/{1}', 'ampls-orders', 'law-orders-01')]",
+      "properties": {
+        "linkedResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01')]"
+      },
+      "dependsOn": [
+        "[resourceId('microsoft.insights/privateLinkScopes', 'ampls-orders')]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2023-09-01",
+      "name": "pe-ampls-orders",
+      "location": "[parameters('location')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[3].id]"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "ampls-connection",
+            "properties": {
+              "privateLinkServiceId": "[resourceId('microsoft.insights/privateLinkScopes', 'ampls-orders')]",
+              "groupIds": [
+                "azuremonitor"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('microsoft.insights/privateLinkScopes', 'ampls-orders')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "amplsDns",
+        "count": "[length(variables('amplsDnsZones'))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('amplsDnsZones')[copyIndex()]]",
+      "location": "global"
+    },
+    {
+      "copy": {
+        "name": "amplsDnsLink",
+        "count": "[length(variables('amplsDnsZones'))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2020-06-01",
+      "name": "[format('{0}/{1}', variables('amplsDnsZones')[copyIndex()], 'link-vnet-orders')]",
+      "location": "global",
+      "properties": {
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+        },
+        "registrationEnabled": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('amplsDnsZones')[copyIndex()])]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}/{1}', 'pe-ampls-orders', 'ampls-dns-group')]",
+      "properties": {
+        "copy": [
+          {
+            "name": "privateDnsZoneConfigs",
+            "count": "[length(variables('amplsDnsZones'))]",
+            "input": {
+              "name": "[replace(variables('amplsDnsZones')[copyIndex('privateDnsZoneConfigs')], '.', '-')]",
+              "properties": {
+                "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', variables('amplsDnsZones')[copyIndex('privateDnsZoneConfigs')])]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "amplsDns",
+        "[resourceId('Microsoft.Network/privateEndpoints', 'pe-ampls-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "id-orders-app",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[format('kv-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "tenantId": "[subscription().tenantId]",
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 7,
+        "networkAcls": {
+          "defaultAction": "Deny",
+          "bypass": "AzureServices",
+          "virtualNetworkRules": [
+            {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[1].id]"
+            },
+            {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[2].id]"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Key Vault Secrets User')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "[format('storders{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "properties": {
+        "minimumTlsVersion": "TLS1_2",
+        "allowSharedKeyAccess": false,
+        "supportsHttpsTrafficOnly": true,
+        "networkAcls": {
+          "defaultAction": "Deny",
+          "bypass": "AzureServices",
+          "virtualNetworkRules": [
+            {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[1].id]",
+              "action": "Allow"
+            },
+            {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[2].id]",
+              "action": "Allow"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-01-01",
+      "name": "[format('{0}/{1}', format('storders{0}', parameters('suffix')), 'default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-01-01",
+      "name": "[format('{0}/{1}/{2}', format('storders{0}', parameters('suffix')), 'default', 'order-receipts')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', format('storders{0}', parameters('suffix')), 'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Storage Blob Data Owner')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Storage Queue Data Contributor')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '974c5e8b-45b9-4653-ba55-5f855dd0fb88')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Storage Table Data Contributor')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Storage Account Contributor')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '17d1049b-9a84-46fb-8f53-869881c3d3ab')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers",
+      "apiVersion": "2023-06-01-preview",
+      "name": "[format('pg-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard_B1ms",
+        "tier": "Burstable"
+      },
+      "properties": {
+        "version": "16",
+        "administratorLogin": "ordersadmin",
+        "administratorLoginPassword": "[format('Orders!{0}2026', parameters('suffix'))]",
+        "storage": {
+          "storageSizeGB": 32
+        },
+        "backup": {
+          "backupRetentionDays": 7,
+          "geoRedundantBackup": "Disabled"
+        },
+        "highAvailability": {
+          "mode": "Disabled"
+        },
+        "network": {
+          "publicNetworkAccess": "Enabled",
+          "delegatedSubnetResourceId": null
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules",
+      "apiVersion": "2023-06-01-preview",
+      "name": "[format('{0}/{1}', format('pg-orders-{0}', parameters('suffix')), 'AllowNatGateway')]",
+      "properties": {
+        "startIpAddress": "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders'), '2023-09-01').ipAddress]",
+        "endIpAddress": "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders'), '2023-09-01').ipAddress]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders')]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('pg-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+      "apiVersion": "2023-06-01-preview",
+      "name": "[format('{0}/{1}', format('pg-orders-{0}', parameters('suffix')), 'ordersdb')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('pg-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-orders-{0}', parameters('suffix')), 'postgres-connection-string')]",
+      "properties": {
+        "value": "[format('postgresql://ordersadmin:Orders!{0}2026@{1}:5432/ordersdb?sslmode=require', parameters('suffix'), reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('pg-orders-{0}', parameters('suffix'))), '2023-06-01-preview').fullyQualifiedDomainName)]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('pg-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts",
+      "apiVersion": "2023-09-15",
+      "name": "[format('cosmos-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "kind": "GlobalDocumentDB",
+      "properties": {
+        "databaseAccountOfferType": "Standard",
+        "capabilities": [
+          {
+            "name": "EnableServerless"
+          }
+        ],
+        "locations": [
+          {
+            "locationName": "[parameters('location')]",
+            "failoverPriority": 0
+          }
+        ],
+        "consistencyPolicy": {
+          "defaultConsistencyLevel": "Session"
+        },
+        "publicNetworkAccess": "Enabled",
+        "isVirtualNetworkFilterEnabled": true,
+        "virtualNetworkRules": [
+          {
+            "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[1].id]",
+            "ignoreMissingVNetServiceEndpoint": false
+          },
+          {
+            "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[2].id]",
+            "ignoreMissingVNetServiceEndpoint": false
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases",
+      "apiVersion": "2023-09-15",
+      "name": "[format('{0}/{1}', format('cosmos-orders-{0}', parameters('suffix')), 'catalog')]",
+      "properties": {
+        "resource": {
+          "id": "catalog"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers",
+      "apiVersion": "2023-09-15",
+      "name": "[format('{0}/{1}/{2}', format('cosmos-orders-{0}', parameters('suffix')), 'catalog', 'products')]",
+      "properties": {
+        "resource": {
+          "id": "products",
+          "partitionKey": {
+            "paths": [
+              "/id"
+            ],
+            "kind": "Hash"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases', format('cosmos-orders-{0}', parameters('suffix')), 'catalog')]"
+      ]
+    },
+    {
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers",
+      "apiVersion": "2023-09-15",
+      "name": "[format('{0}/{1}/{2}', format('cosmos-orders-{0}', parameters('suffix')), 'catalog', 'categories')]",
+      "properties": {
+        "resource": {
+          "id": "categories",
+          "partitionKey": {
+            "paths": [
+              "/categoryId"
+            ],
+            "kind": "Hash"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases', format('cosmos-orders-{0}', parameters('suffix')), 'catalog')]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-orders-{0}', parameters('suffix')), 'cosmos-connection-string')]",
+      "properties": {
+        "value": "[listConnectionStrings(resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-orders-{0}', parameters('suffix'))), '2023-09-15').connectionStrings[0].connectionString]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-orders-{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cache/redis",
+      "apiVersion": "2023-08-01",
+      "name": "[format('redis-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "Basic",
+          "family": "C",
+          "capacity": 0
+        },
+        "enableNonSslPort": false,
+        "minimumTlsVersion": "1.2",
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Cache/redis/firewallRules",
+      "apiVersion": "2023-08-01",
+      "name": "[format('{0}/{1}', format('redis-orders-{0}', parameters('suffix')), 'AllowNatGateway')]",
+      "properties": {
+        "startIP": "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders'), '2023-09-01').ipAddress]",
+        "endIP": "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders'), '2023-09-01').ipAddress]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders')]",
+        "[resourceId('Microsoft.Cache/redis', format('redis-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', format('kv-orders-{0}', parameters('suffix')), 'redis-connection-string')]",
+      "properties": {
+        "value": "[format('{0}:6380,password={1},ssl=True,abortConnect=False', reference(resourceId('Microsoft.Cache/redis', format('redis-orders-{0}', parameters('suffix'))), '2023-08-01').hostName, listKeys(resourceId('Microsoft.Cache/redis', format('redis-orders-{0}', parameters('suffix'))), '2023-08-01').primaryKey)]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.Cache/redis', format('redis-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces",
+      "apiVersion": "2022-10-01-preview",
+      "name": "[format('sb-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard",
+        "tier": "Standard"
+      },
+      "properties": {
+        "disableLocalAuth": true,
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces/networkRuleSets",
+      "apiVersion": "2022-10-01-preview",
+      "name": "[format('{0}/{1}', format('sb-orders-{0}', parameters('suffix')), 'default')]",
+      "properties": {
+        "defaultAction": "Deny",
+        "trustedServiceAccessEnabled": true,
+        "publicNetworkAccess": "Enabled",
+        "ipRules": [
+          {
+            "ipMask": "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders'), '2023-09-01').ipAddress]",
+            "action": "Allow"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces/queues",
+      "apiVersion": "2022-10-01-preview",
+      "name": "[format('{0}/{1}', format('sb-orders-{0}', parameters('suffix')), 'orders-new')]",
+      "properties": {
+        "maxDeliveryCount": 5,
+        "lockDuration": "PT1M",
+        "defaultMessageTimeToLive": "P7D"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Azure Service Bus Data Sender')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Azure Service Bus Data Receiver')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('sb-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.EventHub/namespaces",
+      "apiVersion": "2023-01-01-preview",
+      "name": "[format('eh-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard",
+        "tier": "Standard",
+        "capacity": 1
+      },
+      "properties": {
+        "disableLocalAuth": true,
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.EventHub/namespaces/networkRuleSets",
+      "apiVersion": "2023-01-01-preview",
+      "name": "[format('{0}/{1}', format('eh-orders-{0}', parameters('suffix')), 'default')]",
+      "properties": {
+        "defaultAction": "Deny",
+        "trustedServiceAccessEnabled": true,
+        "publicNetworkAccess": "Enabled",
+        "virtualNetworkRules": [
+          {
+            "subnet": {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[1].id]"
+            },
+            "ignoreMissingVnetServiceEndpoint": false
+          },
+          {
+            "subnet": {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[2].id]"
+            },
+            "ignoreMissingVnetServiceEndpoint": false
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.EventHub/namespaces', format('eh-orders-{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.EventHub/namespaces/eventhubs",
+      "apiVersion": "2023-01-01-preview",
+      "name": "[format('{0}/{1}', format('eh-orders-{0}', parameters('suffix')), 'order-events')]",
+      "properties": {
+        "messageRetentionInDays": 1,
+        "partitionCount": 2
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.EventHub/namespaces', format('eh-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.EventHub/namespaces', format('eh-orders-{0}', parameters('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.EventHub/namespaces', format('eh-orders-{0}', parameters('suffix'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), 'Azure Event Hubs Data Sender')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2b629674-e913-4c01-ae53-ef4638d8f975')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.EventHub/namespaces', format('eh-orders-{0}', parameters('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2023-01-01",
+      "name": "plan-orders",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "S1",
+        "tier": "Standard"
+      },
+      "kind": "linux",
+      "properties": {
+        "reserved": true
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-01-01",
+      "name": "[format('app-orders-web-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "kind": "app,linux",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'))]": {}
+        }
+      },
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', 'plan-orders')]",
+        "siteConfig": {
+          "linuxFxVersion": "PYTHON|3.11",
+          "alwaysOn": true,
+          "appSettings": [
+            {
+              "name": "API_URL",
+              "value": "[format('https://app-orders-api-{0}.azurewebsites.net', parameters('suffix'))]"
+            },
+            {
+              "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+              "value": "[reference(resourceId('Microsoft.Insights/components', 'ai-orders-01'), '2020-02-02').ConnectionString]"
+            }
+          ]
+        },
+        "httpsOnly": true,
+        "virtualNetworkSubnetId": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[1].id]",
+        "vnetRouteAllEnabled": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Insights/components', 'ai-orders-01')]",
+        "[resourceId('Microsoft.Web/serverfarms', 'plan-orders')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-01-01",
+      "name": "[format('app-orders-api-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "kind": "app,linux",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'))]": {}
+        }
+      },
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', 'plan-orders')]",
+        "siteConfig": {
+          "linuxFxVersion": "PYTHON|3.11",
+          "alwaysOn": true,
+          "appSettings": [
+            {
+              "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+              "value": "[reference(resourceId('Microsoft.Insights/components', 'ai-orders-01'), '2020-02-02').ConnectionString]"
+            },
+            {
+              "name": "KEY_VAULT_NAME",
+              "value": "[format('kv-orders-{0}', parameters('suffix'))]"
+            },
+            {
+              "name": "AZURE_CLIENT_ID",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').clientId]"
+            },
+            {
+              "name": "AKS_PRICING_URL",
+              "value": "http://pricing-svc.default.svc.cluster.local"
+            },
+            {
+              "name": "AKS_INVENTORY_URL",
+              "value": "http://inventory-svc.default.svc.cluster.local"
+            },
+            {
+              "name": "AKS_RECOMMENDATION_URL",
+              "value": "http://recommendation-svc.default.svc.cluster.local"
+            }
+          ]
+        },
+        "httpsOnly": true,
+        "virtualNetworkSubnetId": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[1].id]",
+        "vnetRouteAllEnabled": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Insights/components', 'ai-orders-01')]",
+        "[resourceId('Microsoft.Web/serverfarms', 'plan-orders')]",
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2023-01-01",
+      "name": "plan-orders-func",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "S1",
+        "tier": "Standard"
+      },
+      "kind": "functionapp",
+      "properties": {
+        "reserved": true
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-01-01",
+      "name": "[format('func-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "kind": "functionapp,linux",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'))]": {}
+        }
+      },
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', 'plan-orders-func')]",
+        "siteConfig": {
+          "linuxFxVersion": "PYTHON|3.11",
+          "alwaysOn": true,
+          "appSettings": [
+            {
+              "name": "AzureWebJobsStorage__accountName",
+              "value": "[format('storders{0}', parameters('suffix'))]"
+            },
+            {
+              "name": "AzureWebJobsStorage__credential",
+              "value": "managedidentity"
+            },
+            {
+              "name": "AzureWebJobsStorage__clientId",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').clientId]"
+            },
+            {
+              "name": "FUNCTIONS_EXTENSION_VERSION",
+              "value": "~4"
+            },
+            {
+              "name": "FUNCTIONS_WORKER_RUNTIME",
+              "value": "python"
+            },
+            {
+              "name": "KEY_VAULT_NAME",
+              "value": "[format('kv-orders-{0}', parameters('suffix'))]"
+            },
+            {
+              "name": "AZURE_CLIENT_ID",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app'), '2023-01-31').clientId]"
+            }
+          ]
+        },
+        "httpsOnly": true,
+        "virtualNetworkSubnetId": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders'), '2023-09-01').subnets[2].id]",
+        "vnetRouteAllEnabled": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-orders-app')]",
+        "[resourceId('Microsoft.Web/serverfarms', 'plan-orders-func')]",
+        "[resourceId('Microsoft.KeyVault/vaults', format('kv-orders-{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', format('storders{0}', parameters('suffix')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ContainerService/managedClusters",
+      "apiVersion": "2024-01-01",
+      "name": "aks-orders-01",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "dnsPrefix": "[format('aks-orders-{0}', parameters('suffix'))]",
+        "kubernetesVersion": "1.34.6",
+        "autoUpgradeProfile": {
+          "upgradeChannel": "none"
+        },
+        "apiServerAccessProfile": {
+          "authorizedIPRanges": [
+            "99.45.2.46/32",
+            "[reference(resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders'), '2023-09-01').ipAddress]"
+          ]
+        },
+        "networkProfile": {
+          "networkPlugin": "azure",
+          "networkPolicy": null,
+          "serviceCidr": "10.1.0.0/16",
+          "dnsServiceIP": "10.1.0.10"
+        },
+        "addonProfiles": {
+          "omsagent": {
+            "enabled": true,
+            "config": {
+              "logAnalyticsWorkspaceResourceID": "[resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01')]"
+            }
+          }
+        },
+        "agentPoolProfiles": [
+          {
+            "name": "system",
+            "count": 1,
+            "vmSize": "Standard_D2s_v5",
+            "osType": "Linux",
+            "mode": "System",
+            "availabilityZones": [
+              "1",
+              "2"
+            ],
+            "enableAutoScaling": false
+          },
+          {
+            "name": "userpool1",
+            "count": 1,
+            "vmSize": "Standard_D2s_v5",
+            "osType": "Linux",
+            "mode": "User",
+            "availabilityZones": [
+              "1"
+            ],
+            "enableAutoScaling": false,
+            "maxPods": 30
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01')]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-nat-orders')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service",
+      "apiVersion": "2023-05-01-preview",
+      "name": "[format('apim-orders-{0}', parameters('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Consumption",
+        "capacity": 0
+      },
+      "properties": {
+        "publisherEmail": "admin@contoso.com",
+        "publisherName": "Order Processing App"
+      }
+    }
+  ],
+  "outputs": {
+    "resourceGroup": {
+      "type": "string",
+      "value": "[resourceGroup().name]"
+    },
+    "webAppUrl": {
+      "type": "string",
+      "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', format('app-orders-web-{0}', parameters('suffix'))), '2023-01-01').defaultHostName)]"
+    },
+    "apiAppUrl": {
+      "type": "string",
+      "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', format('app-orders-api-{0}', parameters('suffix'))), '2023-01-01').defaultHostName)]"
+    },
+    "aksClusterName": {
+      "type": "string",
+      "value": "aks-orders-01"
+    },
+    "postgresServer": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('pg-orders-{0}', parameters('suffix'))), '2023-06-01-preview').fullyQualifiedDomainName]"
+    },
+    "cosmosEndpoint": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.DocumentDB/databaseAccounts', format('cosmos-orders-{0}', parameters('suffix'))), '2023-09-15').documentEndpoint]"
+    },
+    "redisHostName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Cache/redis', format('redis-orders-{0}', parameters('suffix'))), '2023-08-01').hostName]"
+    },
+    "keyVaultName": {
+      "type": "string",
+      "value": "[format('kv-orders-{0}', parameters('suffix'))]"
+    },
+    "storageAccountName": {
+      "type": "string",
+      "value": "[format('storders{0}', parameters('suffix'))]"
+    },
+    "appInsightsConnectionString": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Insights/components', 'ai-orders-01'), '2020-02-02').ConnectionString]"
+    },
+    "logAnalyticsWorkspaceId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', 'law-orders-01'), '2022-10-01').customerId]"
+    },
+    "suffix": {
+      "type": "string",
+      "value": "[parameters('suffix')]"
+    }
+  }
+}

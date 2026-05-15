@@ -48,38 +48,43 @@ _sb_client = None
 def get_pg():
     global _pg_conn
     if not _pg_conn or _pg_conn.closed:
-        _pg_conn = psycopg2.connect(get_secret("postgres-connection-string"))
+        conn_str = get_secret("postgres-connection-string")
+        if not conn_str:
+            raise ConnectionError("PostgreSQL connection string not available")
+        _pg_conn = psycopg2.connect(conn_str, connect_timeout=10)
         _pg_conn.autocommit = True
     return _pg_conn
 
 def get_cosmos():
     global _cosmos_client
     if not _cosmos_client:
-        try:
-            conn_str = get_secret("cosmos-connection-string")
-            _cosmos_client = CosmosClient.from_connection_string(conn_str)
-        except Exception:
-            # Fallback to AAD auth (serverless Cosmos disables key-based auth)
-            endpoint = os.environ.get("COSMOS_ENDPOINT", "")
-            if not endpoint:
-                endpoint = f"https://cosmos-orders-{os.environ.get('SUFFIX', 'unknown')}.documents.azure.com:443/"
-            credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
-            _cosmos_client = CosmosClient(endpoint, credential=credential)
+        endpoint = os.environ.get("COSMOS_ENDPOINT", "")
+        if not endpoint:
+            endpoint = f"https://cosmos-orders-{os.environ.get('SUFFIX', 'unknown')}.documents.azure.com:443/"
+        credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
+        _cosmos_client = CosmosClient(endpoint, credential=credential)
     return _cosmos_client
 
 def get_redis():
     global _redis_client
     if not _redis_client:
         conn_str = get_secret("redis-connection-string")
+        if not conn_str:
+            raise ConnectionError("Redis connection string not available")
         parts = dict(p.split("=", 1) for p in conn_str.split(",") if "=" in p)
         host = conn_str.split(",")[0].split(":")[0]
-        _redis_client = redis.Redis(host=host, port=6380, password=parts.get("password", ""), ssl=True)
+        if not host:
+            raise ConnectionError("Redis host could not be parsed from connection string")
+        _redis_client = redis.Redis(host=host, port=6380, password=parts.get("password", ""), ssl=True, socket_timeout=5, socket_connect_timeout=5)
     return _redis_client
 
 def get_sb():
     global _sb_client
     if not _sb_client:
-        _sb_client = ServiceBusClient.from_connection_string(get_secret("sb-connection-string"))
+        namespace = os.environ.get("SB_NAMESPACE", "")
+        if namespace:
+            credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
+            _sb_client = ServiceBusClient(fully_qualified_namespace=f"{namespace}.servicebus.windows.net", credential=credential)
     return _sb_client
 
 # --- AKS microservice calls ---
@@ -142,24 +147,28 @@ def seed_data():
         db = get_cosmos().get_database_client("catalog")
         products_c = db.get_container_client("products")
         products = [
-            {"id": "prod-001", "name": "Azure VM Scale Set Guide", "category": "Books", "basePrice": 49.99, "categoryId": "cat-books"},
-            {"id": "prod-002", "name": "Kubernetes Cookbook", "category": "Books", "basePrice": 39.99, "categoryId": "cat-books"},
-            {"id": "prod-003", "name": "Cloud Architecture Patterns", "category": "Books", "basePrice": 54.99, "categoryId": "cat-books"},
-            {"id": "prod-004", "name": "DevOps Handbook", "category": "Books", "basePrice": 44.99, "categoryId": "cat-books"},
-            {"id": "prod-005", "name": "Site Reliability Engineering", "category": "Books", "basePrice": 59.99, "categoryId": "cat-books"},
-            {"id": "prod-006", "name": "Azure Certification Voucher", "category": "Training", "basePrice": 165.00, "categoryId": "cat-training"},
-            {"id": "prod-007", "name": "K8s Training Workshop", "category": "Training", "basePrice": 2500.00, "categoryId": "cat-training"},
-            {"id": "prod-008", "name": "Cloud Migration Assessment", "category": "Services", "basePrice": 5000.00, "categoryId": "cat-services"},
-            {"id": "prod-009", "name": "Well-Architected Review", "category": "Services", "basePrice": 3500.00, "categoryId": "cat-services"},
-            {"id": "prod-010", "name": "SRE Agent Setup Package", "category": "Services", "basePrice": 7500.00, "categoryId": "cat-services"},
+            {"id": "prod-001", "name": "Nike Air Zoom Pegasus 41", "category": "Footwear", "basePrice": 129.99, "categoryId": "cat-footwear"},
+            {"id": "prod-002", "name": "Under Armour Curry 12 Basketball Shoes", "category": "Footwear", "basePrice": 159.99, "categoryId": "cat-footwear"},
+            {"id": "prod-003", "name": "adidas Ultraboost Light Running Shoes", "category": "Footwear", "basePrice": 189.99, "categoryId": "cat-footwear"},
+            {"id": "prod-004", "name": "Callaway Rogue ST Max Driver", "category": "Golf", "basePrice": 349.99, "categoryId": "cat-golf"},
+            {"id": "prod-005", "name": "TaylorMade TP5x Golf Balls (Dozen)", "category": "Golf", "basePrice": 54.99, "categoryId": "cat-golf"},
+            {"id": "prod-006", "name": "YETI Hopper M15 Soft Cooler", "category": "Outdoors", "basePrice": 249.99, "categoryId": "cat-outdoors"},
+            {"id": "prod-007", "name": "The North Face Thermoball Eco Jacket", "category": "Outdoors", "basePrice": 199.99, "categoryId": "cat-outdoors"},
+            {"id": "prod-008", "name": "Wilson NCAA Official Game Basketball", "category": "Team Sports", "basePrice": 79.99, "categoryId": "cat-team"},
+            {"id": "prod-009", "name": "Bauer Vapor X3 Ice Hockey Skates", "category": "Team Sports", "basePrice": 299.99, "categoryId": "cat-team"},
+            {"id": "prod-010", "name": "Bowflex SelectTech 552 Dumbbells (Pair)", "category": "Fitness", "basePrice": 429.99, "categoryId": "cat-fitness"},
+            {"id": "prod-011", "name": "Garmin Forerunner 265 GPS Watch", "category": "Fitness", "basePrice": 349.99, "categoryId": "cat-fitness"},
+            {"id": "prod-012", "name": "Columbia PFG Bahama II Fishing Shirt", "category": "Outdoors", "basePrice": 44.99, "categoryId": "cat-outdoors"},
         ]
         for p in products:
             products_c.upsert_item(p)
         cats_c = db.get_container_client("categories")
         for cat in [
-            {"id": "cat-books", "categoryId": "cat-books", "name": "Books"},
-            {"id": "cat-training", "categoryId": "cat-training", "name": "Training"},
-            {"id": "cat-services", "categoryId": "cat-services", "name": "Services"},
+            {"id": "cat-footwear", "categoryId": "cat-footwear", "name": "Footwear"},
+            {"id": "cat-golf", "categoryId": "cat-golf", "name": "Golf"},
+            {"id": "cat-outdoors", "categoryId": "cat-outdoors", "name": "Outdoors"},
+            {"id": "cat-team", "categoryId": "cat-team", "name": "Team Sports"},
+            {"id": "cat-fitness", "categoryId": "cat-fitness", "name": "Fitness"},
         ]:
             cats_c.upsert_item(cat)
         results["cosmos"] = f"OK — {len(products)} products, 3 categories"
@@ -171,10 +180,13 @@ def seed_data():
 @app.route("/api/products", methods=["GET"])
 def get_products():
     """Get products from Redis cache or Cosmos DB."""
-    r = get_redis()
-    cached = r.get("products:all")
-    if cached:
-        return jsonify({"source": "cache", "products": json.loads(cached)})
+    try:
+        r = get_redis()
+        cached = r.get("products:all")
+        if cached:
+            return jsonify({"source": "cache", "products": json.loads(cached)})
+    except Exception as e:
+        logging.warning(f"Redis read failed, falling back to Cosmos: {e}")
 
     db = get_cosmos().get_database_client("catalog")
     container = db.get_container_client("products")
@@ -182,19 +194,24 @@ def get_products():
     for p in products:
         p.pop("_rid", None); p.pop("_self", None); p.pop("_etag", None); p.pop("_attachments", None); p.pop("_ts", None)
 
-    r.setex("products:all", 300, json.dumps(products))
+    try:
+        r = get_redis()
+        r.setex("products:all", 300, json.dumps(products))
+    except Exception as e:
+        logging.warning(f"Redis write failed: {e}")
     return jsonify({"source": "cosmos", "products": products})
 
 @app.route("/api/products/<product_id>", methods=["GET"])
 def get_product(product_id):
     """Get single product with pricing from AKS and recommendations."""
-    db = get_cosmos().get_database_client("catalog")
-    container = db.get_container_client("products")
     try:
+        db = get_cosmos().get_database_client("catalog")
+        container = db.get_container_client("products")
         product = container.read_item(item=product_id, partition_key=product_id)
         for k in ["_rid", "_self", "_etag", "_attachments", "_ts"]:
             product.pop(k, None)
-    except Exception:
+    except Exception as e:
+        logging.warning(f"Failed to get product {product_id}: {e}")
         return jsonify({"error": "Product not found"}), 404
 
     pricing = call_aks_service(AKS_PRICING_URL, f"/price/{product_id}", {"price": product.get("basePrice", 0)})
@@ -220,12 +237,16 @@ def create_order():
             return jsonify({"error": f"Product {item.get('productId')} out of stock"}), 400
 
     # Write to PostgreSQL
-    conn = get_pg()
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO orders (id, customer_id, items, total, status, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
-            (order_id, customer_id, json.dumps(items), total, "pending", datetime.now(timezone.utc))
-        )
+    try:
+        conn = get_pg()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO orders (id, customer_id, items, total, status, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
+                (order_id, customer_id, json.dumps(items), total, "pending", datetime.now(timezone.utc))
+            )
+    except Exception as e:
+        logging.error(f"Failed to create order {order_id}: {e}")
+        return jsonify({"error": "Database unavailable — please try again later"}), 503
 
     # Send to Service Bus for async processing (non-blocking — order succeeds even if SB fails)
     try:
@@ -246,28 +267,37 @@ def create_order():
 @app.route("/api/orders/<order_id>", methods=["GET"])
 def get_order(order_id):
     """Get order status from PostgreSQL."""
-    conn = get_pg()
-    with conn.cursor() as cur:
-        cur.execute("SELECT id, customer_id, items, total, status, created_at FROM orders WHERE id = %s", (order_id,))
-        row = cur.fetchone()
-        if not row:
-            return jsonify({"error": "Order not found"}), 404
-        return jsonify({
-            "orderId": row[0], "customerId": row[1], "items": json.loads(row[2]),
-            "total": float(row[3]), "status": row[4], "createdAt": row[5].isoformat()
-        })
+    try:
+        conn = get_pg()
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, customer_id, items, total, status, created_at FROM orders WHERE id = %s", (order_id,))
+            row = cur.fetchone()
+            if not row:
+                return jsonify({"error": "Order not found"}), 404
+            items = row[2] if isinstance(row[2], (list, dict)) else json.loads(row[2])
+            return jsonify({
+                "orderId": row[0], "customerId": row[1], "items": items,
+                "total": float(row[3]), "status": row[4], "createdAt": row[5].isoformat()
+            })
+    except Exception as e:
+        logging.error(f"Failed to get order {order_id}: {e}")
+        return jsonify({"error": "Database unavailable"}), 503
 
 @app.route("/api/orders", methods=["GET"])
 def list_orders():
     """List recent orders."""
-    conn = get_pg()
-    with conn.cursor() as cur:
-        cur.execute("SELECT id, customer_id, total, status, created_at FROM orders ORDER BY created_at DESC LIMIT 20")
-        rows = cur.fetchall()
-        return jsonify([{
-            "orderId": r[0], "customerId": r[1], "total": float(r[2]),
-            "status": r[3], "createdAt": r[4].isoformat()
-        } for r in rows])
+    try:
+        conn = get_pg()
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, customer_id, total, status, created_at FROM orders ORDER BY created_at DESC LIMIT 20")
+            rows = cur.fetchall()
+            return jsonify([{
+                "orderId": r[0], "customerId": r[1], "total": float(r[2]),
+                "status": r[3], "createdAt": r[4].isoformat()
+            } for r in rows])
+    except Exception as e:
+        logging.error(f"Failed to list orders: {e}")
+        return jsonify({"error": "Database unavailable"}), 503
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8000)
