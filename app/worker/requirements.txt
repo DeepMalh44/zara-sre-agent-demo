@@ -1,0 +1,6 @@
+azure-servicebus
+azure-identity
+azure-storage-blob
+azure-eventhub
+psycopg2-binary
+requests

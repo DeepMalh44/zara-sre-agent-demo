@@ -1,0 +1,15 @@
+[Unit]
+Description=Order Fulfillment Service
+After=network.target
+
+[Service]
+Type=simple
+User=azureuser
+WorkingDirectory=/opt/fulfillment
+ExecStart=/usr/bin/python3 /opt/fulfillment/fulfillment-service.py
+Restart=always
+RestartSec=5
+Environment=FLASK_ENV=production
+
+[Install]
+WantedBy=multi-user.target

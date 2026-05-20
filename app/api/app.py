@@ -5,10 +5,12 @@ from azure.identity import DefaultAzureCredential
 from azure.keyvault.secrets import SecretClient
 import psycopg2
 from azure.cosmos import CosmosClient
-import redis
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
+import requests as http_req
+from flask_cors import CORS
 
 app = Flask(__name__)
+CORS(app)
 logging.basicConfig(level=logging.INFO)
 
 # --- Config from Key Vault (lazy init) ---
@@ -42,7 +44,6 @@ def get_secret(name):
 # --- Lazy connections ---
 _pg_conn = None
 _cosmos_client = None
-_redis_client = None
 _sb_client = None
 
 def get_pg():
@@ -65,19 +66,6 @@ def get_cosmos():
         _cosmos_client = CosmosClient(endpoint, credential=credential)
     return _cosmos_client
 
-def get_redis():
-    global _redis_client
-    if not _redis_client:
-        conn_str = get_secret("redis-connection-string")
-        if not conn_str:
-            raise ConnectionError("Redis connection string not available")
-        parts = dict(p.split("=", 1) for p in conn_str.split(",") if "=" in p)
-        host = conn_str.split(",")[0].split(":")[0]
-        if not host:
-            raise ConnectionError("Redis host could not be parsed from connection string")
-        _redis_client = redis.Redis(host=host, port=6380, password=parts.get("password", ""), ssl=True, socket_timeout=5, socket_connect_timeout=5)
-    return _redis_client
-
 def get_sb():
     global _sb_client
     if not _sb_client:
@@ -87,19 +75,15 @@ def get_sb():
             _sb_client = ServiceBusClient(fully_qualified_namespace=f"{namespace}.servicebus.windows.net", credential=credential)
     return _sb_client
 
-# --- AKS microservice calls ---
-AKS_PRICING_URL = os.environ.get("AKS_PRICING_URL", "http://localhost:5001")
-AKS_INVENTORY_URL = os.environ.get("AKS_INVENTORY_URL", "http://localhost:5002")
-AKS_RECOMMENDATION_URL = os.environ.get("AKS_RECOMMENDATION_URL", "http://localhost:5003")
+# --- AKS microservice calls (REQUIRED — no fallback) ---
+AKS_PRICING_URL = os.environ.get("AKS_PRICING_URL", "http://pricing-svc.default.svc.cluster.local")
+AKS_INVENTORY_URL = os.environ.get("AKS_INVENTORY_URL", "http://inventory-svc.default.svc.cluster.local")
 
-def call_aks_service(url, path, default=None):
-    import requests as req
-    try:
-        resp = req.get(f"{url}{path}", timeout=5)
-        return resp.json() if resp.status_code == 200 else default
-    except Exception as e:
-        logging.warning(f"AKS service call failed: {url}{path} — {e}")
-        return default
+def call_aks_service(url, path, params=None):
+    """Call AKS microservice. Raises on failure — these are REQUIRED services."""
+    resp = http_req.get(f"{url}{path}", params=params, timeout=10)
+    resp.raise_for_status()
+    return resp.json()
 
 # ============================================================
 # ROUTES
@@ -179,31 +163,21 @@ def seed_data():
 
 @app.route("/api/products", methods=["GET"])
 def get_products():
-    """Get products from Redis cache or Cosmos DB."""
+    """Get products from Cosmos DB."""
     try:
-        r = get_redis()
-        cached = r.get("products:all")
-        if cached:
-            return jsonify({"source": "cache", "products": json.loads(cached)})
+        db = get_cosmos().get_database_client("catalog")
+        container = db.get_container_client("products")
+        products = list(container.read_all_items())
+        for p in products:
+            p.pop("_rid", None); p.pop("_self", None); p.pop("_etag", None); p.pop("_attachments", None); p.pop("_ts", None)
+        return jsonify({"source": "cosmos", "products": products})
     except Exception as e:
-        logging.warning(f"Redis read failed, falling back to Cosmos: {e}")
-
-    db = get_cosmos().get_database_client("catalog")
-    container = db.get_container_client("products")
-    products = list(container.read_all_items())
-    for p in products:
-        p.pop("_rid", None); p.pop("_self", None); p.pop("_etag", None); p.pop("_attachments", None); p.pop("_ts", None)
-
-    try:
-        r = get_redis()
-        r.setex("products:all", 300, json.dumps(products))
-    except Exception as e:
-        logging.warning(f"Redis write failed: {e}")
-    return jsonify({"source": "cosmos", "products": products})
+        logging.error(f"Products failed: {e}")
+        return jsonify({"error": str(e)}), 500
 
 @app.route("/api/products/<product_id>", methods=["GET"])
 def get_product(product_id):
-    """Get single product with pricing from AKS and recommendations."""
+    """Get single product with live pricing from AKS."""
     try:
         db = get_cosmos().get_database_client("catalog")
         container = db.get_container_client("products")
@@ -214,55 +188,90 @@ def get_product(product_id):
         logging.warning(f"Failed to get product {product_id}: {e}")
         return jsonify({"error": "Product not found"}), 404
 
-    pricing = call_aks_service(AKS_PRICING_URL, f"/price/{product_id}", {"price": product.get("basePrice", 0)})
-    recommendations = call_aks_service(AKS_RECOMMENDATION_URL, f"/recommend/{product_id}", {"recommendations": []})
+    # Get live pricing from AKS (REQUIRED)
+    try:
+        pricing = call_aks_service(AKS_PRICING_URL, f"/price/{product_id}",
+                                   params={"base_price": product.get("basePrice", 0)})
+        product["currentPrice"] = pricing.get("unitPrice", product.get("basePrice", 0))
+        product["discount"] = pricing.get("discount", "0%")
+        product["tax"] = pricing.get("tax", 0)
+    except Exception as e:
+        logging.error(f"Pricing service unavailable: {e}")
+        return jsonify({"error": "Pricing service unavailable — cannot display product price"}), 503
 
-    product["currentPrice"] = pricing.get("price", product.get("basePrice", 0))
-    product["recommendations"] = recommendations.get("recommendations", [])
     return jsonify(product)
 
 @app.route("/api/orders", methods=["POST"])
 def create_order():
-    """Create an order: write to PostgreSQL + send to Service Bus."""
+    """Create an order: price check → stock reserve → write to DB → queue for processing."""
     data = request.json or {}
     order_id = str(uuid.uuid4())
     customer_id = data.get("customerId", "guest")
     items = data.get("items", [])
-    total = sum(item.get("price", 0) * item.get("quantity", 1) for item in items)
+    region = data.get("region", "US")
 
-    # Check inventory via AKS
+    # Step 1: Get live pricing from AKS (REQUIRED)
+    priced_items = []
+    total = 0
     for item in items:
-        inv = call_aks_service(AKS_INVENTORY_URL, f"/stock/{item.get('productId', '')}", {"available": True})
-        if not inv.get("available", True):
-            return jsonify({"error": f"Product {item.get('productId')} out of stock"}), 400
+        try:
+            pricing = call_aks_service(AKS_PRICING_URL, f"/price/{item.get('productId', '')}",
+                                       params={"base_price": item.get("price", 0),
+                                               "quantity": item.get("quantity", 1),
+                                               "region": region})
+            item_total = pricing.get("totalPrice", item.get("price", 0) * item.get("quantity", 1))
+            priced_items.append({**item, "finalPrice": pricing.get("unitPrice", item.get("price", 0)),
+                                 "discount": pricing.get("discount", "0%"), "tax": pricing.get("tax", 0)})
+            total += item_total
+        except Exception as e:
+            logging.error(f"Pricing service failed for {item.get('productId')}: {e}")
+            return jsonify({"error": f"Pricing service unavailable — cannot process order"}), 503
 
-    # Write to PostgreSQL
+    # Step 2: Reserve inventory via AKS (REQUIRED)
+    for item in items:
+        try:
+            stock = call_aks_service(AKS_INVENTORY_URL, f"/stock/{item.get('productId', '')}")
+            if not stock.get("available", False):
+                return jsonify({"error": f"Product {item.get('productId')} is out of stock"}), 400
+        except Exception as e:
+            logging.error(f"Inventory service failed for {item.get('productId')}: {e}")
+            return jsonify({"error": "Inventory service unavailable — cannot verify stock"}), 503
+
+    # Step 3: Write to PostgreSQL (status: created)
     try:
         conn = get_pg()
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO orders (id, customer_id, items, total, status, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
-                (order_id, customer_id, json.dumps(items), total, "pending", datetime.now(timezone.utc))
+                (order_id, customer_id, json.dumps(priced_items), round(total, 2), "created", datetime.now(timezone.utc))
             )
     except Exception as e:
         logging.error(f"Failed to create order {order_id}: {e}")
         return jsonify({"error": "Database unavailable — please try again later"}), 503
 
-    # Send to Service Bus for async processing (non-blocking — order succeeds even if SB fails)
+    # Step 4: Send to Service Bus for async processing
+    submitted = False
     try:
         sb = get_sb()
-        with sb.get_queue_sender("orders-new") as sender:
-            msg = ServiceBusMessage(json.dumps({
-                "orderId": order_id, "customerId": customer_id,
-                "items": items, "total": total
-            }))
-            sender.send_messages(msg)
-        logging.info(f"Order {order_id} sent to Service Bus")
+        if sb:
+            with sb.get_queue_sender("orders-new") as sender:
+                msg = ServiceBusMessage(json.dumps({
+                    "orderId": order_id, "customerId": customer_id,
+                    "items": priced_items, "total": round(total, 2)
+                }))
+                sender.send_messages(msg)
+            # Update status to submitted
+            conn = get_pg()
+            with conn.cursor() as cur:
+                cur.execute("UPDATE orders SET status = 'submitted' WHERE id = %s", (order_id,))
+            submitted = True
+            logging.info(f"Order {order_id} submitted to Service Bus")
     except Exception as e:
         logging.warning(f"Service Bus send failed for order {order_id}: {e}")
 
     logging.info(f"Order {order_id} created — total: ${total:.2f}")
-    return jsonify({"orderId": order_id, "status": "pending", "total": total}), 201
+    return jsonify({"orderId": order_id, "status": "submitted" if submitted else "created",
+                    "total": round(total, 2), "items": priced_items}), 201
 
 @app.route("/api/orders/<order_id>", methods=["GET"])
 def get_order(order_id):

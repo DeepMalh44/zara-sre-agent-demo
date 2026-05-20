@@ -6,29 +6,85 @@
     <title>Order Processing App</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; }
-        header { background: #0078d4; color: white; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; }
-        header h1 { font-size: 1.4rem; }
-        .status { font-size: 0.85rem; padding: 4px 12px; border-radius: 12px; background: rgba(255,255,255,0.2); }
-        main { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; display: grid; grid-template-columns: 2fr 1fr; gap: 2rem; }
-        .card { background: white; border-radius: 8px; padding: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-        .card h2 { margin-bottom: 1rem; color: #0078d4; font-size: 1.1rem; }
-        .product { display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid #eee; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f0f2f5; color: #333; }
+        header { background: linear-gradient(135deg, #0078d4, #005a9e); color: white; padding: 0.8rem 2rem; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
+        header h1 { font-size: 1.3rem; font-weight: 600; }
+        .status { font-size: 0.8rem; padding: 4px 12px; border-radius: 12px; background: rgba(255,255,255,0.2); }
+        .status.ok { background: rgba(16,124,16,0.4); }
+        .status.err { background: rgba(232,17,35,0.4); }
+        main { max-width: 1400px; margin: 1.5rem auto; padding: 0 1rem; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto; gap: 1.2rem; }
+        .card { background: white; border-radius: 10px; padding: 1.2rem; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+        .card h2 { margin-bottom: 0.8rem; color: #0078d4; font-size: 1rem; display: flex; align-items: center; gap: 0.5rem; }
+        .card h2 .icon { font-size: 1.2rem; }
+        /* Products */
+        .product { display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid #f0f0f0; }
         .product:last-child { border-bottom: none; }
-        .product-name { font-weight: 500; }
-        .product-price { color: #107c10; font-weight: 600; }
-        button { background: #0078d4; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-size: 0.9rem; }
-        button:hover { background: #106ebe; }
-        button:disabled { background: #ccc; cursor: not-allowed; }
-        .order { padding: 0.5rem 0; border-bottom: 1px solid #eee; font-size: 0.9rem; }
-        .order-id { font-family: monospace; color: #666; }
-        .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; }
+        .product-info { flex: 1; }
+        .product-name { font-weight: 500; font-size: 0.9rem; }
+        .product-cat { color: #888; font-size: 0.78rem; }
+        .product-price { color: #107c10; font-weight: 700; font-size: 0.95rem; min-width: 70px; text-align: right; }
+        .discount-badge { display: inline-block; background: #fff3cd; color: #856404; font-size: 0.7rem; padding: 1px 6px; border-radius: 8px; margin-left: 4px; font-weight: 600; }
+        .btn { border: none; padding: 6px 14px; border-radius: 5px; cursor: pointer; font-size: 0.8rem; font-weight: 500; transition: all 0.15s; }
+        .btn-add { background: #e8f4fd; color: #0078d4; }
+        .btn-add:hover { background: #0078d4; color: white; }
+        .btn-primary { background: #0078d4; color: white; width: 100%; padding: 10px; font-size: 0.95rem; }
+        .btn-primary:hover { background: #005a9e; }
+        .btn-primary:disabled { background: #ccc; cursor: not-allowed; }
+        .btn-remove { background: none; border: none; color: #e81123; cursor: pointer; font-size: 1rem; padding: 2px 6px; }
+        /* Cart */
+        .cart-item { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0; border-bottom: 1px solid #f5f5f5; font-size: 0.85rem; }
+        .cart-empty { text-align: center; color: #999; padding: 2rem; font-size: 0.9rem; }
+        .cart-summary { border-top: 2px solid #0078d4; margin-top: 0.8rem; padding-top: 0.8rem; }
+        .cart-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 0.85rem; }
+        .cart-row.total { font-weight: 700; font-size: 1rem; color: #0078d4; border-top: 1px solid #eee; padding-top: 8px; margin-top: 4px; }
+        .cart-row .label { color: #666; }
+        .cart-row .discount { color: #107c10; }
+        .cart-count { background: #e81123; color: white; border-radius: 50%; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: 700; }
+        /* Orders */
+        .order-item { padding: 0.5rem 0; border-bottom: 1px solid #f5f5f5; display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; cursor: pointer; transition: background 0.15s; }
+        .order-item:hover { background: #f8f8f8; }
+        .order-id { font-family: 'Consolas', monospace; color: #666; font-size: 0.8rem; }
+        .order-total { font-weight: 600; min-width: 60px; text-align: right; }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.7rem; font-weight: 600; min-width: 70px; text-align: center; }
+        .badge-created { background: #e8f4fd; color: #0078d4; }
+        .badge-submitted { background: #fff3cd; color: #856404; }
+        .badge-accepted { background: #fce4ec; color: #c62828; }
+        .badge-fulfilling { background: #e8eaf6; color: #283593; }
+        .badge-shipped { background: #e0f2f1; color: #00695c; }
+        .badge-completed { background: #e8f5e9; color: #2e7d32; }
         .badge-pending { background: #fff3cd; color: #856404; }
-        .badge-completed { background: #d4edda; color: #155724; }
-        #message { padding: 1rem; margin: 1rem 0; border-radius: 4px; display: none; }
-        .msg-success { background: #d4edda; color: #155724; display: block !important; }
-        .msg-error { background: #f8d7da; color: #721c24; display: block !important; }
-        .loading { opacity: 0.5; }
+        /* Order Tracker */
+        .tracker { padding: 0.5rem 0; }
+        .tracker-title { font-size: 0.85rem; font-weight: 600; margin-bottom: 0.8rem; color: #333; }
+        .tracker-steps { position: relative; }
+        .tracker-step { display: flex; align-items: flex-start; margin-bottom: 0.4rem; position: relative; padding-left: 28px; min-height: 36px; }
+        .tracker-step .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #ccc; background: white; position: absolute; left: 0; top: 2px; z-index: 1; }
+        .tracker-step .line { position: absolute; left: 6px; top: 16px; width: 2px; height: calc(100% + 2px); background: #e0e0e0; }
+        .tracker-step:last-child .line { display: none; }
+        .tracker-step.done .dot { background: #107c10; border-color: #107c10; }
+        .tracker-step.done .line { background: #107c10; }
+        .tracker-step.active .dot { background: #0078d4; border-color: #0078d4; box-shadow: 0 0 0 3px rgba(0,120,212,0.2); }
+        .tracker-step .step-label { font-size: 0.8rem; font-weight: 500; }
+        .tracker-step .step-svc { font-size: 0.7rem; color: #888; }
+        .tracker-step.done .step-label { color: #107c10; }
+        .tracker-step.active .step-label { color: #0078d4; font-weight: 700; }
+        .tracker-none { text-align: center; color: #bbb; padding: 2rem; font-size: 0.85rem; }
+        /* Messages */
+        .msg { padding: 0.7rem 1rem; border-radius: 6px; margin-top: 0.8rem; font-size: 0.85rem; display: none; }
+        .msg.show { display: block; }
+        .msg-success { background: #e8f5e9; color: #2e7d32; border: 1px solid #c8e6c9; }
+        .msg-error { background: #fce4ec; color: #c62828; border: 1px solid #f8bbd0; }
+        .msg-info { background: #e3f2fd; color: #1565c0; border: 1px solid #bbdefb; }
+        /* Service labels */
+        .svc-tag { font-size: 0.65rem; padding: 1px 5px; border-radius: 3px; font-weight: 600; }
+        .svc-pg { background: #e3f2fd; color: #1565c0; }
+        .svc-cosmos { background: #fce4ec; color: #880e4f; }
+        .svc-aks { background: #e8f5e9; color: #2e7d32; }
+        .svc-sb { background: #fff3cd; color: #856404; }
+        .svc-vm { background: #f3e5f5; color: #6a1b9a; }
+        .svc-storage { background: #e0f2f1; color: #00695c; }
+        .svc-eh { background: #fbe9e7; color: #bf360c; }
+        @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -37,96 +93,262 @@
         <span class="status" id="api-status">Connecting...</span>
     </header>
     <main>
-        <div>
-            <div class="card">
-                <h2>Product Catalog</h2>
-                <div id="products"><p>Loading products...</p></div>
-            </div>
-            <div id="message"></div>
-        </div>
+        <!-- Product Catalog -->
         <div class="card">
-            <h2>Recent Orders</h2>
-            <div id="orders"><p>Loading orders...</p></div>
+            <h2><span class="icon">📦</span> Product Catalog <span class="svc-tag svc-cosmos">Cosmos DB</span></h2>
+            <div id="products"><p style="color:#999;text-align:center;padding:2rem">Loading products...</p></div>
+        </div>
+
+        <!-- Shopping Cart -->
+        <div class="card">
+            <h2><span class="icon">🛒</span> Shopping Cart <span class="cart-count" id="cart-count" style="display:none">0</span></h2>
+            <div id="cart"><div class="cart-empty">Your cart is empty.<br>Click "Add" on a product to start.</div></div>
+            <div id="cart-summary" style="display:none">
+                <div class="cart-summary">
+                    <div class="cart-row"><span class="label">Subtotal</span><span id="subtotal">$0.00</span></div>
+                    <div class="cart-row"><span class="label discount">Discount</span><span class="discount" id="discount">-$0.00</span></div>
+                    <div class="cart-row"><span class="label">Tax (8%)</span><span id="tax">$0.00</span></div>
+                    <div class="cart-row total"><span>Total</span><span id="total">$0.00</span></div>
+                </div>
+                <button class="btn btn-primary" id="place-order-btn" onclick="placeOrder()" style="margin-top:0.8rem">Place Order</button>
+            </div>
+            <div id="order-msg" class="msg"></div>
+        </div>
+
+        <!-- Recent Orders -->
+        <div class="card">
+            <h2><span class="icon">📋</span> Recent Orders <span class="svc-tag svc-pg">PostgreSQL</span></h2>
+            <div id="orders" style="max-height:350px;overflow-y:auto"><p style="color:#999;text-align:center;padding:1rem">Loading...</p></div>
+        </div>
+
+        <!-- Order Tracker -->
+        <div class="card">
+            <h2><span class="icon">🔄</span> Order Pipeline</h2>
+            <div id="tracker"><div class="tracker-none">Click an order to track its pipeline.<br>Or place a new order to watch it process.</div></div>
         </div>
     </main>
-    <script>
-        const API = "{{ api_url }}";
 
+    <script>
+        const API = "/proxy";
+        let cart = [];
+        let trackingOrderId = null;
+        let trackingInterval = null;
+
+        // Known promotions (matches pricing-svc)
+        const PROMOTIONS = {"prod-001": 10, "prod-005": 15, "prod-010": 5};
+        const TAX_RATE = 0.08;
+
+        // Pipeline steps with service labels
+        const PIPELINE = [
+            {status: "created", label: "Order Created", svc: "PostgreSQL", cls: "svc-pg"},
+            {status: "submitted", label: "Queued for Processing", svc: "Service Bus", cls: "svc-sb"},
+            {status: "accepted", label: "Accepted by Worker", svc: "AKS Worker", cls: "svc-aks"},
+            {status: "fulfilling", label: "Fulfillment in Progress", svc: "VM Engine", cls: "svc-vm"},
+            {status: "shipped", label: "Shipped & Tracking", svc: "AKS Shipping", cls: "svc-aks"},
+            {status: "completed", label: "Completed", svc: "Storage + Event Hub", cls: "svc-eh"}
+        ];
+
+        // ── Products ──
         async function loadProducts() {
             try {
                 const resp = await fetch(`${API}/api/products`);
                 const data = await resp.json();
                 const el = document.getElementById("products");
                 if (!data.products || data.products.length === 0) {
-                    el.innerHTML = "<p>No products found. Run seed script.</p>";
+                    el.innerHTML = "<p style='text-align:center;color:#999'>No products. Run seed.</p>";
                     return;
                 }
-                el.innerHTML = data.products.map(p => `
-                    <div class="product">
-                        <div>
-                            <div class="product-name">${p.name}</div>
-                            <div style="color:#666;font-size:0.85rem">${p.category || ''}</div>
+                el.innerHTML = data.products.map(p => {
+                    const disc = PROMOTIONS[p.id] || 0;
+                    const discBadge = disc ? `<span class="discount-badge">${disc}% OFF</span>` : '';
+                    return `<div class="product">
+                        <div class="product-info">
+                            <div class="product-name">${p.name}${discBadge}</div>
+                            <div class="product-cat">${p.category || ''}</div>
                         </div>
-                        <div style="display:flex;align-items:center;gap:1rem">
-                            <span class="product-price">$${(p.basePrice || 0).toFixed(2)}</span>
-                            <button onclick="placeOrder('${p.id}','${p.name}',${p.basePrice||0})">Order</button>
-                        </div>
-                    </div>
-                `).join("");
+                        <span class="product-price">$${(p.basePrice||0).toFixed(2)}</span>
+                        <button class="btn btn-add" onclick='addToCart(${JSON.stringify(p)})' style="margin-left:8px">Add</button>
+                    </div>`;
+                }).join("");
                 document.getElementById("api-status").textContent = `API: OK (${data.source})`;
+                document.getElementById("api-status").className = "status ok";
             } catch(e) {
-                document.getElementById("products").innerHTML = `<p style="color:red">Failed to load: ${e.message}</p>`;
+                document.getElementById("products").innerHTML = `<p style="color:red;text-align:center">Failed: ${e.message}</p>`;
                 document.getElementById("api-status").textContent = "API: Error";
+                document.getElementById("api-status").className = "status err";
             }
         }
 
-        async function loadOrders() {
-            try {
-                const resp = await fetch(`${API}/api/orders`);
-                const data = await resp.json();
-                const el = document.getElementById("orders");
-                if (!data || data.length === 0) { el.innerHTML = "<p>No orders yet.</p>"; return; }
-                el.innerHTML = data.map(o => `
-                    <div class="order">
-                        <span class="order-id">${o.orderId.substring(0,8)}...</span>
-                        $${o.total.toFixed(2)}
-                        <span class="badge badge-${o.status}">${o.status}</span>
+        // ── Cart ──
+        function addToCart(product) {
+            const existing = cart.find(c => c.id === product.id);
+            if (existing) { existing.quantity++; }
+            else { cart.push({...product, quantity: 1}); }
+            renderCart();
+        }
+
+        function removeFromCart(productId) {
+            cart = cart.filter(c => c.id !== productId);
+            renderCart();
+        }
+
+        function renderCart() {
+            const el = document.getElementById("cart");
+            const summary = document.getElementById("cart-summary");
+            const countEl = document.getElementById("cart-count");
+
+            if (cart.length === 0) {
+                el.innerHTML = '<div class="cart-empty">Your cart is empty.<br>Click "Add" on a product to start.</div>';
+                summary.style.display = "none";
+                countEl.style.display = "none";
+                return;
+            }
+
+            countEl.textContent = cart.reduce((s,c) => s+c.quantity, 0);
+            countEl.style.display = "inline-flex";
+
+            let subtotal = 0, totalDiscount = 0;
+            el.innerHTML = cart.map(c => {
+                const disc = PROMOTIONS[c.id] || 0;
+                const baseTotal = (c.basePrice||0) * c.quantity;
+                const discAmt = baseTotal * disc / 100;
+                subtotal += baseTotal;
+                totalDiscount += discAmt;
+                return `<div class="cart-item">
+                    <div style="flex:1">
+                        <div style="font-weight:500">${c.name}</div>
+                        <div style="color:#888;font-size:0.75rem">Qty: ${c.quantity} × $${(c.basePrice||0).toFixed(2)}${disc ? ` (${disc}% off)` : ''}</div>
                     </div>
-                `).join("");
-            } catch(e) {
-                document.getElementById("orders").innerHTML = "<p>Failed to load orders.</p>";
-            }
+                    <span style="font-weight:600;min-width:60px;text-align:right">$${(baseTotal - discAmt).toFixed(2)}</span>
+                    <button class="btn-remove" onclick="removeFromCart('${c.id}')">×</button>
+                </div>`;
+            }).join("");
+
+            const afterDiscount = subtotal - totalDiscount;
+            const tax = afterDiscount * TAX_RATE;
+            const total = afterDiscount + tax;
+
+            document.getElementById("subtotal").textContent = `$${subtotal.toFixed(2)}`;
+            document.getElementById("discount").textContent = totalDiscount > 0 ? `-$${totalDiscount.toFixed(2)}` : '$0.00';
+            document.getElementById("tax").textContent = `$${tax.toFixed(2)}`;
+            document.getElementById("total").textContent = `$${total.toFixed(2)}`;
+            summary.style.display = "block";
         }
 
-        async function placeOrder(productId, name, price) {
-            const msg = document.getElementById("message");
+        // ── Place Order ──
+        async function placeOrder() {
+            if (cart.length === 0) return;
+            const btn = document.getElementById("place-order-btn");
+            const msg = document.getElementById("order-msg");
+            btn.disabled = true;
+            btn.textContent = "Processing...";
+            msg.className = "msg msg-info show";
+            msg.innerHTML = '⏳ Sending to <span class="svc-tag svc-aks">AKS Pricing</span> → <span class="svc-tag svc-aks">Inventory</span> → <span class="svc-tag svc-pg">PostgreSQL</span> → <span class="svc-tag svc-sb">Service Bus</span>...';
+
             try {
                 const resp = await fetch(`${API}/api/orders`, {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
                     body: JSON.stringify({
                         customerId: "demo-user",
-                        items: [{productId, name, price, quantity: 1}]
+                        region: "US",
+                        items: cart.map(c => ({productId: c.id, name: c.name, price: c.basePrice, quantity: c.quantity}))
                     })
                 });
                 const data = await resp.json();
                 if (resp.ok) {
-                    msg.className = "msg-success";
-                    msg.textContent = `Order ${data.orderId.substring(0,8)}... created — $${data.total.toFixed(2)}`;
-                    setTimeout(loadOrders, 1000);
+                    msg.className = "msg msg-success show";
+                    msg.innerHTML = `✅ Order <strong>${data.orderId.substring(0,8)}...</strong> ${data.status} — <strong>$${data.total.toFixed(2)}</strong> (saved to <span class="svc-tag svc-pg">PostgreSQL</span>, queued to <span class="svc-tag svc-sb">Service Bus</span>)`;
+                    cart = [];
+                    renderCart();
+                    trackOrder(data.orderId);
+                    setTimeout(loadOrders, 1500);
                 } else {
-                    msg.className = "msg-error";
-                    msg.textContent = data.error || "Order failed";
+                    msg.className = "msg msg-error show";
+                    msg.textContent = `❌ ${data.error || 'Order failed'}`;
                 }
             } catch(e) {
-                msg.className = "msg-error";
-                msg.textContent = `Error: ${e.message}`;
+                msg.className = "msg msg-error show";
+                msg.textContent = `❌ ${e.message}`;
+            }
+            btn.disabled = false;
+            btn.textContent = "Place Order";
+        }
+
+        // ── Orders ──
+        async function loadOrders() {
+            try {
+                const resp = await fetch(`${API}/api/orders`);
+                const data = await resp.json();
+                const el = document.getElementById("orders");
+                if (!data || data.length === 0) { el.innerHTML = "<p style='text-align:center;color:#999;padding:1rem'>No orders yet.</p>"; return; }
+                el.innerHTML = data.map(o => `
+                    <div class="order-item" onclick="trackOrder('${o.orderId}')">
+                        <span class="order-id">${o.orderId.substring(0,8)}...</span>
+                        <span class="order-total">$${o.total.toFixed(2)}</span>
+                        <span class="badge badge-${o.status}">${o.status}</span>
+                    </div>
+                `).join("");
+            } catch(e) {
+                document.getElementById("orders").innerHTML = "<p style='color:red'>Failed to load.</p>";
             }
         }
 
+        // ── Order Tracker ──
+        function trackOrder(orderId) {
+            trackingOrderId = orderId;
+            if (trackingInterval) clearInterval(trackingInterval);
+            updateTracker();
+            trackingInterval = setInterval(updateTracker, 3000);
+        }
+
+        async function updateTracker() {
+            if (!trackingOrderId) return;
+            try {
+                const resp = await fetch(`${API}/api/orders/${trackingOrderId}`);
+                const order = await resp.json();
+                renderTracker(order);
+                loadOrders(); // refresh order list too
+                if (order.status === 'completed') {
+                    clearInterval(trackingInterval);
+                    trackingInterval = null;
+                }
+            } catch(e) {
+                document.getElementById("tracker").innerHTML = `<p style="color:red">Failed to load order</p>`;
+            }
+        }
+
+        function renderTracker(order) {
+            const statusIdx = PIPELINE.findIndex(s => s.status === order.status);
+            const el = document.getElementById("tracker");
+            el.innerHTML = `
+                <div class="tracker">
+                    <div class="tracker-title">
+                        Order <span style="font-family:monospace;color:#0078d4">${order.orderId.substring(0,8)}...</span>
+                        — $${order.total.toFixed(2)}
+                    </div>
+                    <div class="tracker-steps">
+                        ${PIPELINE.map((step, i) => {
+                            let cls = '';
+                            if (i < statusIdx) cls = 'done';
+                            else if (i === statusIdx) cls = order.status === 'completed' ? 'done' : 'active';
+                            return `<div class="tracker-step ${cls}">
+                                <div class="dot"></div>
+                                <div class="line"></div>
+                                <div>
+                                    <div class="step-label">${step.label}</div>
+                                    <div class="step-svc"><span class="svc-tag ${step.cls}">${step.svc}</span></div>
+                                </div>
+                            </div>`;
+                        }).join("")}
+                    </div>
+                </div>`;
+        }
+
+        // ── Init ──
         loadProducts();
         loadOrders();
-        setInterval(loadOrders, 10000);
+        setInterval(loadOrders, 5000);
     </script>
 </body>
 </html>

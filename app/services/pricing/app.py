@@ -1,10 +1,13 @@
-from flask import Flask, jsonify
-import random
+from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-# Simple pricing engine: base price + time-based markup
-MARKUPS = {"morning": 1.0, "afternoon": 1.05, "evening": 1.1, "night": 0.95}
+TAX_RATES = {"US": 0.08, "CA": 0.13, "UK": 0.20, "DE": 0.19, "default": 0.10}
+PROMOTIONS = {
+    "prod-001": 0.10,  # 10% off Nike Pegasus
+    "prod-005": 0.15,  # 15% off golf balls
+    "prod-010": 0.05,  # 5% off dumbbells
+}
 
 @app.route("/health")
 def health():
@@ -12,15 +15,23 @@ def health():
 
 @app.route("/price/<product_id>")
 def get_price(product_id):
-    from datetime import datetime
-    hour = datetime.utcnow().hour
-    period = "morning" if 6 <= hour < 12 else "afternoon" if 12 <= hour < 18 else "evening" if 18 <= hour < 22 else "night"
-    markup = MARKUPS[period]
-    # Simulate dynamic pricing with small random variance
-    variance = random.uniform(0.98, 1.02)
-    base = hash(product_id) % 100 + 10  # deterministic base from product ID
-    price = round(base * markup * variance, 2)
-    return jsonify({"productId": product_id, "price": price, "period": period, "markup": markup})
+    base_price = float(request.args.get("base_price", 0))
+    region = request.args.get("region", "US")
+    quantity = int(request.args.get("quantity", 1))
+
+    discount = PROMOTIONS.get(product_id, 0)
+    discounted = base_price * (1 - discount)
+    tax_rate = TAX_RATES.get(region, TAX_RATES["default"])
+    tax = discounted * tax_rate
+    unit_price = round(discounted + tax, 2)
+    total = round(unit_price * quantity, 2)
+
+    return jsonify({
+        "productId": product_id, "basePrice": base_price,
+        "discount": f"{int(discount * 100)}%", "tax": round(tax, 2),
+        "taxRate": f"{int(tax_rate * 100)}%", "unitPrice": unit_price,
+        "quantity": quantity, "totalPrice": total
+    })
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5001)

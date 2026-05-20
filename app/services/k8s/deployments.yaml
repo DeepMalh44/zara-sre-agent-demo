@@ -1,4 +1,4 @@
-# pricing-svc — WITH best practices (PDB, resource limits, probes) — should PASS k8s checks
+# pricing-svc — with best practices (PDB, resource limits, probes)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,27 +15,18 @@ spec:
     spec:
       containers:
       - name: pricing
-        image: hashicorp/http-echo:latest
-        args: ["-text={\"price\":49.99,\"period\":\"standard\",\"markup\":1.0}", "-listen=:5001"]
+        image: acrordersr6gb4a3y.azurecr.io/pricing-svc:latest
         ports:
         - containerPort: 5001
         resources:
-          requests:
-            cpu: "100m"
-            memory: "128Mi"
-          limits:
-            cpu: "250m"
-            memory: "256Mi"
+          requests: { cpu: "100m", memory: "128Mi" }
+          limits: { cpu: "250m", memory: "256Mi" }
         livenessProbe:
-          httpGet:
-            path: /
-            port: 5001
+          httpGet: { path: /health, port: 5001 }
           initialDelaySeconds: 5
           periodSeconds: 10
         readinessProbe:
-          httpGet:
-            path: /
-            port: 5001
+          httpGet: { path: /health, port: 5001 }
           initialDelaySeconds: 3
           periodSeconds: 5
 ---
@@ -43,7 +34,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: pricing-svc
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
 spec:
+  type: LoadBalancer
   selector:
     app: pricing-svc
   ports:
@@ -60,7 +54,7 @@ spec:
     matchLabels:
       app: pricing-svc
 ---
-# inventory-svc — WITH best practices
+# inventory-svc — with best practices
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -77,27 +71,18 @@ spec:
     spec:
       containers:
       - name: inventory
-        image: hashicorp/http-echo:latest
-        args: ["-text={\"stock\":42,\"available\":true,\"warehouse\":\"centralus-01\"}", "-listen=:5002"]
+        image: acrordersr6gb4a3y.azurecr.io/inventory-svc:latest
         ports:
         - containerPort: 5002
         resources:
-          requests:
-            cpu: "100m"
-            memory: "128Mi"
-          limits:
-            cpu: "250m"
-            memory: "256Mi"
+          requests: { cpu: "100m", memory: "128Mi" }
+          limits: { cpu: "250m", memory: "256Mi" }
         livenessProbe:
-          httpGet:
-            path: /
-            port: 5002
+          httpGet: { path: /health, port: 5002 }
           initialDelaySeconds: 5
           periodSeconds: 10
         readinessProbe:
-          httpGet:
-            path: /
-            port: 5002
+          httpGet: { path: /health, port: 5002 }
           initialDelaySeconds: 3
           periodSeconds: 5
 ---
@@ -105,7 +90,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: inventory-svc
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
 spec:
+  type: LoadBalancer
   selector:
     app: inventory-svc
   ports:
@@ -122,25 +110,24 @@ spec:
     matchLabels:
       app: inventory-svc
 ---
-# recommendation-svc — WITHOUT best practices (no PDB, no limits, no probes) — should FAIL k8s checks
+# shipping-svc — WITHOUT best practices (no PDB, no limits, no probes) — intentional gap
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: recommendation-svc
+  name: shipping-svc
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: recommendation-svc
+      app: shipping-svc
   template:
     metadata:
       labels:
-        app: recommendation-svc
+        app: shipping-svc
     spec:
       containers:
-      - name: recommendation
-        image: hashicorp/http-echo:latest
-        args: ["-text={\"recommendations\":[{\"name\":\"Cloud Architecture Patterns\",\"score\":0.8}]}", "-listen=:5003"]
+      - name: shipping
+        image: acrordersr6gb4a3y.azurecr.io/shipping-svc:latest
         ports:
         - containerPort: 5003
         # Intentional gaps: no resource requests/limits, no probes, no PDB
@@ -148,10 +135,50 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: recommendation-svc
+  name: shipping-svc
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
 spec:
+  type: LoadBalancer
   selector:
-    app: recommendation-svc
+    app: shipping-svc
   ports:
   - port: 80
     targetPort: 5003
+---
+# order-worker — processes orders from Service Bus queue
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: order-worker
+  template:
+    metadata:
+      labels:
+        app: order-worker
+    spec:
+      containers:
+      - name: worker
+        image: acrordersr6gb4a3y.azurecr.io/order-worker:latest
+        env:
+        - name: SB_NAMESPACE
+          value: "sb-orders-r6gb4a3yeuz6y"
+        - name: POSTGRES_CONNECTION_STRING
+          value: "postgresql://ordersadmin:Orders!r6gb4a3yeuz6y2026@pg-orders-r6gb4a3yeuz6y.postgres.database.azure.com:5432/ordersdb?sslmode=require"
+        - name: STORAGE_ACCOUNT_NAME
+          value: "stordersr6gb4a3yeuz6y"
+        - name: EH_NAMESPACE
+          value: "eh-orders-r6gb4a3yeuz6y"
+        - name: FULFILL_URL
+          value: "http://10.0.8.4:8080"
+        - name: AKS_SHIPPING_URL
+          value: "http://shipping-svc.default.svc.cluster.local"
+        - name: AZURE_CLIENT_ID
+          value: "8a8c9b34-9779-4d5c-957f-eecfbe7c11a8"
+        resources:
+          requests: { cpu: "100m", memory: "128Mi" }
+          limits: { cpu: "250m", memory: "256Mi" }
