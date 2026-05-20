@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Zava Store</title>
+    <title>Zava Sports Store</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f0f2f5; color: #333; }
@@ -89,7 +89,7 @@
 </head>
 <body>
     <header>
-        <h1>Zava Store <span style="font-weight:300;font-size:0.75em;opacity:0.8">(Order Processing App)</span></h1>
+        <h1>Zava Sports Store <span style="font-weight:300;font-size:0.75em;opacity:0.8">(Order Processing App)</span></h1>
         <span class="status" id="api-status">Connecting...</span>
     </header>
     <main>
@@ -106,8 +106,9 @@
             <div id="cart-summary" style="display:none">
                 <div class="cart-summary">
                     <div class="cart-row"><span class="label">Subtotal</span><span id="subtotal">$0.00</span></div>
-                    <div class="cart-row"><span class="label discount">Discount</span><span class="discount" id="discount">-$0.00</span></div>
-                    <div class="cart-row"><span class="label">Tax (8%)</span><span id="tax">$0.00</span></div>
+                    <div class="cart-row"><span class="label discount">Discount <span class="svc-tag svc-aks">AKS Pricing</span></span><span class="discount" id="discount">-$0.00</span></div>
+                    <div class="cart-row"><span class="label">Tax 8% <span class="svc-tag svc-aks">AKS Pricing</span></span><span id="tax">$0.00</span></div>
+                    <div class="cart-row"><span class="label">Stock <span class="svc-tag svc-aks">AKS Inventory</span></span><span id="stock-status" style="color:#107c10">✓ Available</span></div>
                     <div class="cart-row total"><span>Total</span><span id="total">$0.00</span></div>
                 </div>
                 <button class="btn btn-primary" id="place-order-btn" onclick="placeOrder()" style="margin-top:0.8rem">Place Order</button>
@@ -258,7 +259,7 @@
                 const data = await resp.json();
                 if (resp.ok) {
                     msg.className = "msg msg-success show";
-                    msg.innerHTML = `✅ Order <strong>${data.orderId.substring(0,8)}...</strong> ${data.status} — <strong>$${data.total.toFixed(2)}</strong> (saved to <span class="svc-tag svc-pg">PostgreSQL</span>, queued to <span class="svc-tag svc-sb">Service Bus</span>)`;
+                    msg.innerHTML = `✅ Order <strong>${data.orderId.substring(0,8)}...</strong> — <strong>$${data.total.toFixed(2)}</strong> — Processing: <span class="svc-tag svc-aks">AKS Pricing ✓</span> <span class="svc-tag svc-aks">AKS Inventory ✓</span> <span class="svc-tag svc-pg">PostgreSQL ✓</span> <span class="svc-tag svc-sb">Service Bus ✓</span> → pipeline started`;
                     cart = [];
                     renderCart();
                     trackOrder(data.orderId);
