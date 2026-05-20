@@ -1,6 +1,8 @@
-# Order Processing App — Lessons Learned
+# Zava Sports Store (Order Processing App) — Lessons Learned
 
 Compiled from all development, deployment, and SRE Agent integration sessions (May 2026).
+
+**v2.0 Redesign (May 20, 2026)**: Major architecture change — API and worker moved from App Service/Function App to AKS. Redis removed. VM fulfillment engine added. Private Endpoints for Cosmos DB and PostgreSQL. Shopping cart UI with AKS pricing labels.
 
 ---
 
@@ -8,7 +10,7 @@ Compiled from all development, deployment, and SRE Agent integration sessions (M
 
 1. [Architecture Decisions](#1-architecture-decisions)
 2. [MCAP Subscription Policy Enforcement](#2-mcap-subscription-policy-enforcement)
-3. [Function App Deployment](#3-function-app-deployment)
+3. [Function App Deployment (Legacy)](#3-function-app-deployment)
 4. [Networking & Security Hardening](#4-networking--security-hardening)
 5. [Service-Specific Auth Patterns](#5-service-specific-auth-patterns)
 6. [AKS Microservices](#6-aks-microservices)
@@ -19,12 +21,33 @@ Compiled from all development, deployment, and SRE Agent integration sessions (M
 11. [Git & Branching Strategy](#11-git--branching-strategy)
 12. [Deployment Script Design](#12-deployment-script-design)
 13. [Operational Scripts](#13-operational-scripts)
+14. [v2.0 Redesign Lessons](#14-v20-redesign-lessons)
 
 ---
 
 ## 1. Architecture Decisions
 
-### App Components (16 PaaS services in `rg-order-processing-app`)
+### v2.0 Architecture (Current)
+
+| Component | Service | Role |
+|-----------|---------|------|
+| Web Frontend | App Service (S1) | Flask UI, proxies API calls for HTTPS |
+| API | AKS (public LB) | REST API, workload identity |
+| Worker | AKS pod | SB polling, order processing pipeline |
+| pricing-svc | AKS (internal LB) | Discounts + tax calculation |
+| inventory-svc | AKS (internal LB) | Stock checks |
+| shipping-svc | AKS (internal LB) | Tracking numbers |
+| Fulfillment | VM (B2s) | Legacy backend service |
+| Database | PostgreSQL Flex (PE) | Order records |
+| Catalog | Cosmos DB (VNet SE + PE) | Product catalog |
+| Queue | Service Bus Standard | Order queue (IP firewall) |
+| Events | Event Hub Standard | Order completion events |
+| Storage | Storage Account | Receipt PDFs |
+| Secrets | Key Vault | Connection strings |
+| Monitoring | App Insights + LAW | Telemetry via AMPLS PE |
+| Registry | ACR Basic | Container images |
+
+### Previous Architecture (v1.0 — pre-redesign, see tag `v1.0-pre-redesign`)
 
 | Layer | Service | Purpose |
 |-------|---------|---------|
@@ -511,12 +534,72 @@ Bring up stopped services:
 ## Summary: Top 10 Things To Remember
 
 1. **MCAP policies block all key-based auth** — always use Managed Identity + RBAC
-2. **Deploy code BEFORE enabling VNet integration** — VNet blocks SCM/publish
-3. **SB trigger uses triple-underscore (`__`) pattern** — not connection strings
-4. **NAT Gateway IP must be in all firewalls** — without it, VNet-integrated apps can't reach anything
-5. **`vnetRouteAllEnabled = true`** on ALL App Services — default `false` causes traffic to bypass VNet
-6. **RBAC takes up to 5 minutes to propagate** — add retries, don't panic
-7. **SRE Agent runs from Microsoft's infra** — its IP is not your NAT Gateway, so data-plane operations may be blocked by firewalls
-8. **Don't create custom skills for PaaS workloads** — built-in agent tools cover T1/T2; skills only for domain-specific logic
-9. **Stop AKS when not demoing** — it's the largest cost driver
-10. **Use `dev` branch for changes** — merge to `main` via PR after validation
+2. **App Service VNet integration is unreliable for Python apps** — moved API to AKS in v2.0
+3. **AKS must be in your VNet** — `--vnet-subnet-id` required; without it, internal LBs are unreachable
+4. **AKS serviceCidr must NOT overlap with VNet** — use `10.1.0.0/16` when VNet is `10.0.0.0/16`
+5. **NAT Gateway on ALL subnets** — snet-app, snet-func, AND snet-aks need it for SB IP firewall
+6. **Cosmos DB PE needs regional DNS record** — `cosmos-name-centralus.privatelink.documents.azure.com`
+7. **SFI #12 sets publicNetworkAccess=Disabled** — need PE for Cosmos/KV/Storage (VNet SE alone won't work)
+8. **SB Standard supports IP firewall but NOT PE** — only Premium has PE; IP firewall with NAT GW is sufficient
+9. **Redis Basic can't comply with SFI #16** — must remove; no Entra auth support at Basic/Standard tier
+10. **CostControl=Ignore tag on PG, AKS, VM** — prevents MCAP midnight deallocation
+11. **`az webapp up` silently downgrades plan to B1** — always verify plan SKU after deployment
+12. **Workload Identity needs pod label `azure.workload.identity/use: "true"`** — without it, token injection fails
+
+---
+
+## 14. v2.0 Redesign Lessons
+
+### Why We Moved API from App Service to AKS
+- App Service VNet integration repeatedly failed to route traffic to VNet resources (PG PE, Cosmos PE, AKS internal LB)
+- `az webapp up` silently changed plan from S1 to B1 (Basic doesn't support VNet integration)
+- `az webapp deploy --type static` for single file corrupted the Oryx deployment
+- Container startup took 156+ seconds with frequent VNETFailure cycling
+- Same class of issues that forced SAP SRE proxy migration from Function App to Container App
+- **Lesson**: For Python apps that need VNet connectivity, use AKS or Container Apps — not App Service
+
+### Why We Removed Redis
+- Redis Basic/Standard has NO VNet SE, NO PE support — only IP firewall
+- MCAP SFI #16 requires disabling local auth (Entra-only) — Basic tier can't do this
+- 12-product catalog doesn't benefit from distributed cache — Cosmos is fast enough
+- **Lesson**: Don't add infrastructure that can't meet security requirements
+
+### Why We Kept Service Bus Standard (Not Premium)
+- MCAP SFI #14 only requires `disableLocalAuth: true` — no network access requirement
+- SFI #12 "Secure PaaS Resources" does NOT list Service Bus
+- IP firewall with NAT Gateway IP + `defaultAction: Deny` is sufficient
+- Premium ($670/mo) saved — Standard with IP rules works fine
+
+### AKS Network Configuration
+- **Must specify `--vnet-subnet-id`** when creating AKS — without it, AKS creates its own managed VNet
+- **serviceCidr must NOT overlap** with VNet address space (use `10.1.0.0/16` for services when VNet is `10.0.0.0/16`)
+- **snet-aks needs /22 minimum** for Azure CNI (256 IPs per /24 is too tight with 2 nodes)
+- **NAT Gateway on snet-aks** — required for SB IP firewall (AKS pods egress through NAT GW)
+- **Service endpoints on snet-aks** — add Microsoft.Storage, Microsoft.KeyVault, Microsoft.EventHub, Microsoft.AzureCosmosDB
+
+### Workload Identity Setup
+1. Enable OIDC issuer + workload identity on AKS: `az aks create --enable-oidc-issuer --enable-workload-identity`
+2. Create federated credential: `az identity federated-credential create --issuer <oidc-url> --subject system:serviceaccount:default:<sa-name>`
+3. Create K8s ServiceAccount with annotation `azure.workload.identity/client-id` and label `azure.workload.identity/use: "true"`
+4. Pod template MUST have label `azure.workload.identity/use: "true"` — not just the ServiceAccount
+5. Pod MUST reference `serviceAccountName` in spec
+
+### Web App Proxy Pattern (HTTPS)
+- Browser on HTTPS can't call API on HTTP (mixed content blocked)
+- Solution: Flask web app proxies `/proxy/*` requests to AKS API server-side
+- No CORS issues, no mixed content, single HTTPS origin
+- Web App doesn't need VNet integration — it calls API over HTTP internally
+
+### MCAP Cost Control Gotchas
+- MCAP automation stops PG, AKS, VMs at midnight — use `CostControl=Ignore` tag
+- MCAP resizes App Service plans to lowest SKU — `az webapp up` defaults to B1
+- MCAP deallocates idle VMs — tag with `CostControl=Ignore`
+
+### Break/Fix Demo Scenarios (v2.0)
+| Break | Command | Effect | SRE Agent Diagnosis |
+|-------|---------|--------|---------------------|
+| AKS pricing down | `kubectl scale deploy pricing-svc --replicas=0` | Orders fail (503) | API dependency failure → pod 0/1 |
+| VM fulfillment down | `az vm run-command invoke --scripts "sudo systemctl stop order-fulfill"` | Orders stuck at "accepted" | SB queue growing, worker exceptions |
+| Worker stopped | `kubectl scale deploy order-worker --replicas=0` | Orders stuck at "submitted" | SB active count rising |
+| PG stopped | `az postgres flexible-server stop` | Everything fails (503) | Cascading DB failure |
+| AKS inventory down | `kubectl scale deploy inventory-svc --replicas=0` | All orders "out of stock" | Inventory service unreachable |
