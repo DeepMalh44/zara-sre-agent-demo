@@ -115,150 +115,109 @@ The infrastructure includes deliberate misconfigurations that the SRE agent shou
 
 - Azure CLI (`az`) — logged in with Contributor access
 - PowerShell 7+
-- Python 3.11+
-- `kubectl` (for AKS microservices)
-- Azure Functions Core Tools v4 (optional — can use zip deploy)
+- `kubectl` — connected to AKS cluster
+- Docker or Azure ACR for container builds
 
-### Deploy Everything
-
-```powershell
-# Clone the repo
-git clone <repo-url>
-cd order-processing-app
-
-# Deploy infrastructure + app code
-cd app/infra
-.\deploy.ps1 -SubscriptionId "<your-subscription-id>"
-
-# Post-deployment: RBAC, app settings, identity-based auth
-.\configure.ps1
-```
-
-### Validate
+### Verify the Running App
 
 ```powershell
-# Run the E2E test suite
-cd ../../tests
-.\e2e-test.ps1
+# Set subscription
+az account set --subscription f0d2c784-7d0e-4782-b092-cfe836ad97e5
+
+# Check all services
+$suffix = "r6gb4a3yeuz6y"
+kubectl get pods                                                    # AKS workloads
+az postgres flexible-server show -n "pg-orders-$suffix" -g rg-order-processing-app --query state -o tsv
+az vm show -g rg-order-processing-app -n vm-orders-fulfill -d --query powerState -o tsv
+
+# Test E2E
+Invoke-RestMethod "http://172.168.38.203/health"                    # API health
+Invoke-RestMethod "http://172.168.38.203/api/products"              # Products from Cosmos
 ```
 
----
+### Web App URL
 
-## Deployment Guide
+```
+https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net
+```
 
-### Step 1: Infrastructure (Bicep)
+### Rebuild & Deploy (after code changes)
 
-The `app/infra/main.bicep` template deploys all 16 services in a single resource group. Takes ~10-15 minutes.
+```powershell
+# Rebuild a service image
+az acr build --registry acrordersr6gb4a3y --image orders-api:latest app/api/ -g rg-order-processing-app
 
-### Step 2: Post-Deployment Configuration
+# Restart the AKS deployment
+kubectl rollout restart deployment/orders-api
 
-`app/infra/configure.ps1` handles critical configuration that can't be done in Bicep:
-
-- **RBAC role assignments** — SB Data Sender/Receiver, EH Data Sender, Storage Blob Data Owner/Contributor, KV Secrets User
-- **App settings** — identity-based Service Bus/Storage/Event Hub connections (no connection strings)
-- **Function deployment** — zip deploy with Oryx remote build for Python packages
-- **Database seeding** — PostgreSQL schema + customers, Cosmos DB products + categories
-- **APIM API import** — OpenAPI spec import and backend configuration
-
-### Step 3: Validate
-
-Run `tests/e2e-test.ps1` to verify the full order flow end-to-end.
-
----
-
-## Manual Testing Guide
-
-See [docs/manual-testing-guide.md](docs/manual-testing-guide.md) for a portal-based walkthrough covering:
-
-1. Browsing the web frontend
-2. Creating orders through the UI
-3. Watching Service Bus queue metrics
-4. Monitoring Function App invocations
-5. Checking blob storage receipts
-6. Viewing Event Hub event stream
-7. Querying PostgreSQL for order status changes
-8. Testing APIM with subscription keys
+# Rebuild web app
+Compress-Archive -Path app/web/* -DestinationPath web.zip -Force
+az webapp deploy -n "app-orders-web-r6gb4a3yeuz6y" -g rg-order-processing-app --src-path web.zip --type zip
+```
 
 ---
 
 ## SRE Agent Setup
 
-### 1. Create SRE Agent at sre.azure.com
-- Add `rg-order-processing-app` as managed resource
-- Grant agent MI: Reader + Monitoring Contributor on the RG
+1. Create agent at `sre.azure.com` → name: `sre-agent-orders` (in `rg-sre-agent-orders`)
+2. Add `rg-order-processing-app` as managed resource
+3. Connect Azure Monitor as incident platform
+4. Add connectors: Teams Channel, MS Outlook, GitHub
+5. Upload knowledge source: `config/inventory.json`
+6. Import skill plugin from GitHub repo: `mcaps-microsoft/zava-azure-sre-agent`
 
-### 2. Import Skill
-From this repo → Plugins → install `azure-reliability-check`
+### Demo Use Cases
 
-### 3. Upload Knowledge Files
-Upload to Knowledge Sources:
-- `knowledge/our-standards.md` — WAF baselines and org thresholds
-- `config/inventory.json` — System inventory
+| # | Prompt | What Agent Does |
+|---|--------|-----------------|
+| 1 | "Run a health check on the Zava Store app" | Checks all services: AKS pods, PG, Cosmos, SB, EH, VM, Storage |
+| 2 | "The API is responding slowly — investigate" | Traces App Insights → dependency calls → identifies slow service |
+| 3 | "Investigate orders stuck in pending status" | Checks SB queue depth, worker logs, VM health |
+| 4 | "Run a resiliency and security assessment" | Finds intentional gaps: AKS single-zone, PG no HA, VM no backup |
+| 5 | "Show order processing trends" | Queries App Insights for request rates, error rates, volumes |
 
-### 4. Add Connectors
-- Log Analytics workspace (`law-orders-01`)
-- Application Insights (`ai-orders-01`)
-- Teams channel (for notifications)
+### Break/Fix Scripts
 
-### 5. Create Scheduled Task
-*"Every Monday at 9 AM, run resiliency assessment for rg-order-processing-app and post summary to Teams"*
+```powershell
+# Break: AKS pricing down → orders fail with 503
+kubectl scale deploy pricing-svc --replicas=0
 
----
+# Break: VM fulfillment down → orders stuck at "accepted"
+az vm run-command invoke -g rg-order-processing-app -n vm-orders-fulfill --command-id RunShellScript --scripts "sudo systemctl stop order-fulfill"
 
-## SRE Agent Scenarios (T1–T4)
+# Break: Worker stopped → orders stuck at "submitted"
+kubectl scale deploy order-worker --replicas=0
 
-### T1: Monitoring & Detection
-| # | Ask the Agent | What It Exercises |
-|---|--------------|-------------------|
-| 1 | *"Any errors in the last hour?"* | App Insights exceptions, KQL queries |
-| 2 | *"Is AKS healthy? Any pod crashes?"* | kubectl, Container Insights |
-| 3 | *"Check PostgreSQL connection count and CPU"* | Azure Monitor metrics |
-| 4 | *"Show me Service Bus dead-letter messages"* | SB metrics, queue diagnostics |
+# Fix all:
+kubectl scale deploy pricing-svc --replicas=2
+kubectl scale deploy order-worker --replicas=1
+az vm run-command invoke -g rg-order-processing-app -n vm-orders-fulfill --command-id RunShellScript --scripts "sudo systemctl start order-fulfill"
+```
 
-### T2: Diagnostics & RCA
-| # | Ask the Agent | What It Exercises |
-|---|--------------|-------------------|
-| 5 | *"Why is the web app slow?"* | App Insights traces, dependency correlation |
-| 6 | *"Why are orders stuck in pending?"* | Cross-service RCA: API → SB → Function → PG |
-| 7 | *"Function App is failing, diagnose"* | Function logs, DLQ analysis, identity issues |
-| 8 | *"Redis cache hit ratio is low, investigate"* | Redis metrics, cache configuration |
-
-### T3: Assessment & Compliance
-| # | Ask the Agent | What It Exercises |
-|---|--------------|-------------------|
-| 9 | *"Run resiliency assessment"* | Custom skill — 12-point WAF checklist |
-| 10 | *"Security review for rg-order-processing-app"* | ARM queries + knowledge file standards |
-| 11 | *"Any Advisor recommendations?"* | Azure Advisor API |
-| 12 | *"What's our cost this month?"* | Cost Management API |
-
-### T4: Remediation & Action
-| # | Ask the Agent | What It Exercises |
-|---|--------------|-------------------|
-| 13 | *"Upgrade Redis to Standard for SLA"* | Resource modification |
-| 14 | *"Enable AKS autoscaler on user pool"* | AKS configuration change |
-| 15 | *"Add resource lock to PostgreSQL"* | Lock management |
-| 16 | *"Fix the recommendation pod — add probes"* | kubectl apply, deployment update |
-
-### Induced Failure Scenarios (for Demo)
-| Failure | How to Induce | What Agent Should Do |
-|---------|--------------|---------------------|
-| API 500 errors | Stop PostgreSQL: `az postgres flexible-server stop` | Detect errors, correlate to PG, suggest restart |
-| Order processing stuck | Disable function: `az functionapp stop` | Find SB queue backup, dead letters, restart func |
-| Slow responses | Scale AKS to 0 nodes: `az aks nodepool scale --node-count 0` | Detect pod pending, identify capacity issue |
-| Cache miss storm | Flush Redis: `az redis force-reboot` | Detect latency spike, trace to Redis, verify recovery |
-| Auth failures | Remove MI RBAC: `az role assignment delete` | Detect 403s, identify missing role, suggest fix |
+See [docs/manual-testing-guide.md](docs/manual-testing-guide.md) for a portal-based walkthrough.
 
 ---
 
-## Deployment Lessons Learned
+## Git
 
-See [docs/deployment-lessons.md](docs/deployment-lessons.md) for the full writeup. Key takeaways:
+| Remote | URL | Purpose |
+|--------|-----|---------|
+| `mcaps` | `https://github.com/mcaps-microsoft/zava-azure-sre-agent.git` | Primary org repo |
+| `origin` | `https://github.com/abmir_microsoft/order-processing-app.git` | Dev repo |
 
-1. **Azure Policy enforcement** — Subscription policies can enforce `disableLocalAuth: true` on Storage, Service Bus, and Event Hub. All auth MUST be identity-based (no connection strings).
-2. **Function App Python deployment** — Must use Oryx remote build (`SCM_DO_BUILD_DURING_DEPLOYMENT=true` via Kudu zipdeploy header). Plain zip deploy wipes `.python_packages`.
-3. **SB trigger identity-based auth** — Requires `__fullyQualifiedNamespace`, `__credential=managedidentity`, and `__clientId` app settings (triple-underscore pattern).
-4. **psycopg2 JSONB auto-deserialization** — `row[n]` from JSONB columns returns Python dicts, not strings. Don't call `json.loads()` on them.
-5. **Storage blob identity auth** — Use `BlobServiceClient(account_url=..., credential=DefaultAzureCredential(...))`, never `from_connection_string()`.
+| Tag | Description |
+|-----|-------------|
+| `v1.0-pre-redesign` | Baseline before AKS migration (App Service API, Function App, Redis) |
+| `v2.0-redesign` | Current: AKS-native API+worker, VM, PEs, no Redis/FuncApp |
+
+---
+
+## Documentation
+
+- [docs/lessons-learned.md](docs/lessons-learned.md) — Full lessons learned (v1.0 + v2.0 redesign)
+- [docs/deployment-lessons.md](docs/deployment-lessons.md) — Identity auth patterns, deployment gotchas
+- [docs/manual-testing-guide.md](docs/manual-testing-guide.md) — Portal-based testing walkthrough
+- [config/inventory.json](config/inventory.json) — System inventory for SRE Agent knowledge source
 
 ---
 
