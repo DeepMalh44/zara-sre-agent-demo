@@ -246,6 +246,11 @@
             msg.className = "msg msg-info show";
             msg.innerHTML = '⏳ Sending to <span class="svc-tag svc-aks">AKS Pricing</span> → <span class="svc-tag svc-aks">Inventory</span> → <span class="svc-tag svc-pg">PostgreSQL</span> → <span class="svc-tag svc-sb">Service Bus</span>...';
 
+            // Show pipeline immediately with "submitting" state
+            const cartTotal = cart.reduce((s, c) => s + c.basePrice * c.quantity, 0);
+            if (trackingInterval) clearInterval(trackingInterval);
+            renderTracker({orderId: "submitting...", total: cartTotal, status: "pending"});
+
             try {
                 const resp = await fetch(`${API}/api/orders`, {
                     method: "POST",
@@ -300,7 +305,7 @@
             trackingOrderId = orderId;
             if (trackingInterval) clearInterval(trackingInterval);
             updateTracker();
-            trackingInterval = setInterval(updateTracker, 3000);
+            trackingInterval = setInterval(updateTracker, 1500);
         }
 
         async function updateTracker() {
@@ -309,10 +314,10 @@
                 const resp = await fetch(`${API}/api/orders/${trackingOrderId}`);
                 const order = await resp.json();
                 renderTracker(order);
-                loadOrders(); // refresh order list too
                 if (order.status === 'completed') {
                     clearInterval(trackingInterval);
                     trackingInterval = null;
+                    loadOrders();
                 }
             } catch(e) {
                 document.getElementById("tracker").innerHTML = `<p style="color:red">Failed to load order</p>`;

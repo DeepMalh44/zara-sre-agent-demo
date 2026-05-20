@@ -13,6 +13,10 @@ import requests as http_req
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+# Suppress noisy AMQP connection state logs
+logging.getLogger("azure.servicebus._pyamqp").setLevel(logging.WARNING)
+logging.getLogger("azure.eventhub._pyamqp").setLevel(logging.WARNING)
+logging.getLogger("uamqp").setLevel(logging.WARNING)
 
 # Config
 MI_CLIENT_ID = os.environ.get("AZURE_CLIENT_ID", "")
@@ -47,6 +51,7 @@ def process_order(order):
 
     # Step 1: Accept the order
     update_order_status(order_id, "accepted")
+    time.sleep(1.5)  # realistic processing pause
 
     # Step 2: Call VM fulfillment service
     update_order_status(order_id, "fulfilling")
@@ -61,6 +66,8 @@ def process_order(order):
         logger.error(f"Fulfillment failed for {order_id}: {e}")
         raise
 
+    time.sleep(1.5)  # realistic processing pause
+
     # Step 3: Call AKS shipping service
     try:
         resp = http_req.post(f"{SHIPPING_URL}/ship/{order_id}",
@@ -74,6 +81,8 @@ def process_order(order):
     except Exception as e:
         logger.error(f"Shipping service failed for {order_id}: {e}")
         raise
+
+    time.sleep(1.5)  # realistic processing pause
 
     # Step 4: Save receipt to blob storage
     if STORAGE_ACCOUNT:
@@ -97,7 +106,8 @@ def process_order(order):
         try:
             producer = EventHubProducerClient(
                 fully_qualified_namespace=f"{EH_NAMESPACE}.servicebus.windows.net",
-                eventhub_name="order-events", credential=credential)
+                eventhub_name="order-events", credential=credential,
+                retry_total=0)  # fail fast — non-fatal step
             with producer:
                 batch = producer.create_batch()
                 batch.add(EventData(json.dumps({
@@ -124,19 +134,21 @@ def main():
     logger.info("Listening on orders-new queue...")
     while True:
         try:
-            with sb_client.get_queue_receiver("orders-new", max_wait_time=5) as receiver:
-                for msg in receiver:
-                    try:
-                        body = str(msg)
-                        order = json.loads(body)
-                        process_order(order)
-                        receiver.complete_message(msg)
-                    except Exception as e:
-                        logger.error(f"Failed to process message: {e}")
-                        receiver.abandon_message(msg)
+            with sb_client.get_queue_receiver("orders-new", max_wait_time=2) as receiver:
+                while True:
+                    messages = receiver.receive_messages(max_message_count=10, max_wait_time=2)
+                    for msg in messages:
+                        try:
+                            body = str(msg)
+                            order = json.loads(body)
+                            process_order(order)
+                            receiver.complete_message(msg)
+                        except Exception as e:
+                            logger.error(f"Failed to process message: {e}")
+                            receiver.abandon_message(msg)
         except Exception as e:
             logger.error(f"SB receiver error: {e}")
-            time.sleep(10)
+            time.sleep(5)
 
 
 if __name__ == "__main__":

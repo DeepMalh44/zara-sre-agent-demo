@@ -12,6 +12,7 @@ from flask_cors import CORS
 app = Flask(__name__)
 CORS(app)
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("azure.servicebus._pyamqp").setLevel(logging.WARNING)
 
 # --- Config from Key Vault (lazy init) ---
 KV_NAME = os.environ.get("KEY_VAULT_NAME", "")
@@ -74,6 +75,16 @@ def get_sb():
             credential = DefaultAzureCredential(managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID"))
             _sb_client = ServiceBusClient(fully_qualified_namespace=f"{namespace}.servicebus.windows.net", credential=credential)
     return _sb_client
+
+_sb_sender = None
+
+def get_sb_sender():
+    global _sb_sender
+    if not _sb_sender:
+        sb = get_sb()
+        if sb:
+            _sb_sender = sb.get_queue_sender("orders-new")
+    return _sb_sender
 
 # --- AKS microservice calls (REQUIRED — no fallback) ---
 AKS_PRICING_URL = os.environ.get("AKS_PRICING_URL", "http://pricing-svc.default.svc.cluster.local")
@@ -252,14 +263,13 @@ def create_order():
     # Step 4: Send to Service Bus for async processing
     submitted = False
     try:
-        sb = get_sb()
-        if sb:
-            with sb.get_queue_sender("orders-new") as sender:
-                msg = ServiceBusMessage(json.dumps({
-                    "orderId": order_id, "customerId": customer_id,
-                    "items": priced_items, "total": round(total, 2)
-                }))
-                sender.send_messages(msg)
+        sender = get_sb_sender()
+        if sender:
+            msg = ServiceBusMessage(json.dumps({
+                "orderId": order_id, "customerId": customer_id,
+                "items": priced_items, "total": round(total, 2)
+            }))
+            sender.send_messages(msg)
             # Update status to submitted
             conn = get_pg()
             with conn.cursor() as cur:
@@ -307,6 +317,27 @@ def list_orders():
     except Exception as e:
         logging.error(f"Failed to list orders: {e}")
         return jsonify({"error": "Database unavailable"}), 503
+
+# --- Eager warmup: initialize all clients at import time (before gunicorn forks) ---
+def _warmup():
+    """Pre-initialize Azure SDK clients so first request is fast."""
+    try:
+        get_cosmos()
+        logging.info("Warmup: Cosmos client ready")
+    except Exception as e:
+        logging.warning(f"Warmup: Cosmos failed (will retry on demand): {e}")
+    try:
+        get_pg()
+        logging.info("Warmup: PG connection ready")
+    except Exception as e:
+        logging.warning(f"Warmup: PG failed (will retry on demand): {e}")
+    try:
+        get_sb_sender()
+        logging.info("Warmup: SB sender ready")
+    except Exception as e:
+        logging.warning(f"Warmup: SB failed (will retry on demand): {e}")
+
+_warmup()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8000)
