@@ -1,67 +1,85 @@
 {
-  "application": "Order Processing Platform",
+  "application": "Zava Sports Store (Order Processing App)",
+  "version": "2.0",
   "environment": "Production",
   "subscription_id": "f0d2c784-7d0e-4782-b092-cfe836ad97e5",
   "subscription_name": "ME-MngEnvMCAP804209-abmir-5",
   "resource_group": "rg-order-processing-app",
+  "sre_agent_rg": "rg-sre-agent-orders",
   "region": "centralus",
   "suffix": "r6gb4a3yeuz6y",
+  "web_url": "https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net",
+  "api_url": "http://172.168.38.203",
   "systems": [
     {
-      "name": "Order Processing App",
+      "name": "Zava Sports Store",
       "criticality": "high",
       "components": [
         {"name": "apim-orders-r6gb4a3yeuz6y", "type": "Microsoft.ApiManagement/service", "role": "api-gateway", "sku": "Consumption", "status": "deployed-not-wired"},
-        {"name": "app-orders-web-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "web-frontend", "sku": "S1", "runtime": "Python 3.11"},
-        {"name": "app-orders-api-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "rest-api", "sku": "S1", "runtime": "Python 3.11"},
-        {"name": "func-orders-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "order-processor", "sku": "S1", "runtime": "Python 3.11", "trigger": "ServiceBus"},
-        {"name": "plan-orders", "type": "Microsoft.Web/serverfarms", "role": "app-service-plan", "sku": "S1", "hosts": ["app-orders-web-r6gb4a3yeuz6y", "app-orders-api-r6gb4a3yeuz6y"]},
-        {"name": "plan-orders-func", "type": "Microsoft.Web/serverfarms", "role": "function-plan", "sku": "S1", "hosts": ["func-orders-r6gb4a3yeuz6y"]},
-        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "microservices", "sku": "Free", "nodeCount": 2, "vmSize": "Standard_D2s_v5"},
-        {"name": "pg-orders-r6gb4a3yeuz6y", "type": "Microsoft.DBforPostgreSQL/flexibleServers", "role": "order-database", "sku": "Burstable_B1ms", "version": "16", "database": "ordersdb"},
-        {"name": "cosmos-orders-r6gb4a3yeuz6y", "type": "Microsoft.DocumentDB/databaseAccounts", "role": "product-catalog", "sku": "Serverless", "database": "catalog", "containers": ["products", "categories"]},
-        {"name": "redis-orders-r6gb4a3yeuz6y", "type": "Microsoft.Cache/Redis", "role": "product-cache", "sku": "Basic_C0"},
-        {"name": "sb-orders-r6gb4a3yeuz6y", "type": "Microsoft.ServiceBus/namespaces", "role": "order-queue", "sku": "Standard", "queues": ["orders-new"]},
-        {"name": "eh-orders-r6gb4a3yeuz6y", "type": "Microsoft.EventHub/namespaces", "role": "analytics-events", "sku": "Standard", "hubs": ["order-events"]},
-        {"name": "stordersr6gb4a3yeuz6y", "type": "Microsoft.Storage/storageAccounts", "role": "order-receipts", "sku": "Standard_LRS", "containers": ["order-receipts"]},
-        {"name": "kv-orders-r6gb4a3yeuz6y", "type": "Microsoft.KeyVault/vaults", "role": "secrets-management", "authMode": "RBAC"}
+        {"name": "app-orders-web-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "web-frontend", "sku": "S1", "runtime": "Python 3.11", "note": "proxies API calls for HTTPS"},
+        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "api+worker+microservices", "nodeCount": 2, "vmSize": "Standard_D2s_v5", "k8sVersion": "1.34.7", "networkPlugin": "azure", "serviceCidr": "10.1.0.0/16", "subnetId": "snet-aks"},
+        {"name": "acrordersr6gb4a3y", "type": "Microsoft.ContainerRegistry/registries", "role": "container-images", "sku": "Basic", "images": ["orders-api", "order-worker", "pricing-svc", "inventory-svc", "shipping-svc"]},
+        {"name": "vm-orders-fulfill", "type": "Microsoft.Compute/virtualMachines", "role": "fulfillment-engine", "vmSize": "Standard_B2s", "privateIp": "10.0.8.4", "port": 8080, "os": "Ubuntu 22.04"},
+        {"name": "pg-orders-r6gb4a3yeuz6y", "type": "Microsoft.DBforPostgreSQL/flexibleServers", "role": "order-database", "sku": "Burstable_B1ms", "version": "16", "database": "ordersdb", "networkAccess": "Private Endpoint", "peIp": "10.0.4.17"},
+        {"name": "cosmos-orders-r6gb4a3yeuz6y", "type": "Microsoft.DocumentDB/databaseAccounts", "role": "product-catalog", "sku": "Serverless", "database": "catalog", "containers": ["products", "categories"], "networkAccess": "VNet SE + Private Endpoint", "peIp": "10.0.4.18"},
+        {"name": "sb-orders-r6gb4a3yeuz6y", "type": "Microsoft.ServiceBus/namespaces", "role": "order-queue", "sku": "Standard", "queues": ["orders-new"], "networkAccess": "IP firewall (NAT GW)", "disableLocalAuth": true},
+        {"name": "eh-orders-r6gb4a3yeuz6y", "type": "Microsoft.EventHub/namespaces", "role": "analytics-events", "sku": "Standard", "hubs": ["order-events"], "networkAccess": "VNet SE", "disableLocalAuth": true},
+        {"name": "stordersr6gb4a3yeuz6y", "type": "Microsoft.Storage/storageAccounts", "role": "order-receipts", "sku": "Standard_LRS", "containers": ["order-receipts"], "networkAccess": "VNet SE", "allowSharedKeyAccess": false},
+        {"name": "kv-orders-r6gb4a3yeuz6y", "type": "Microsoft.KeyVault/vaults", "role": "secrets-management", "authMode": "RBAC", "networkAccess": "VNet SE + public disabled"},
+        {"name": "plan-orders", "type": "Microsoft.Web/serverfarms", "role": "app-service-plan", "sku": "S1", "hosts": ["app-orders-web-r6gb4a3yeuz6y"]}
+      ],
+      "removed_in_v2": [
+        {"name": "redis-orders-r6gb4a3yeuz6y", "reason": "SFI #16 non-compliant (Basic tier can't disable local auth)"},
+        {"name": "func-orders-r6gb4a3yeuz6y", "reason": "Replaced by AKS worker pod (unreliable VNet integration)"},
+        {"name": "plan-orders-func", "reason": "No longer needed"},
+        {"name": "app-orders-api-r6gb4a3yeuz6y (App Service)", "reason": "Moved to AKS (App Service VNet routing unreliable for Python)"}
       ],
       "identity": {
         "name": "id-orders-app",
         "type": "UserAssigned",
         "clientId": "8a8c9b34-9779-4d5c-957f-eecfbe7c11a8",
-        "principalId": "82394528-1903-4fc4-b024-7fe23fee2b87"
+        "principalId": "82394528-1903-4fc4-b024-7fe23fee2b87",
+        "aksAuth": "Workload Identity (federated credential → K8s SA order-worker-sa)"
       },
       "networking": {
         "vnet": "vnet-orders",
         "addressSpace": "10.0.0.0/16",
         "subnets": {
-          "snet-aks": {"cidr": "10.0.1.0/24", "purpose": "AKS cluster"},
-          "snet-app": {"cidr": "10.0.2.0/24", "purpose": "Web + API apps", "delegated": "Microsoft.Web/serverFarms"},
-          "snet-func": {"cidr": "10.0.3.0/24", "purpose": "Function App", "delegated": "Microsoft.Web/serverFarms"},
-          "snet-pe": {"cidr": "10.0.4.0/24", "purpose": "Private Endpoints"}
+          "snet-aks": {"cidr": "10.0.12.0/22", "purpose": "AKS nodes + internal LBs", "natGateway": true, "serviceEndpoints": ["Storage", "KeyVault", "EventHub", "CosmosDB"]},
+          "snet-app": {"cidr": "10.0.2.0/24", "purpose": "Web App VNet integration", "delegated": "Microsoft.Web/serverFarms", "natGateway": true},
+          "snet-vm": {"cidr": "10.0.8.0/24", "purpose": "Fulfillment VM"},
+          "snet-pe": {"cidr": "10.0.4.0/24", "purpose": "Private Endpoints (PG, Cosmos, AMPLS)"}
         },
         "natGateway": "nat-orders",
         "natGatewayIp": "172.168.157.94",
-        "nsg": "nsg-orders"
+        "nsg": "nsg-orders",
+        "privateEndpoints": ["pe-pg-orders", "pe-cosmos-orders", "pe-ampls-orders"],
+        "privateDnsZones": ["privatelink.postgres.database.azure.com", "privatelink.documents.azure.com", "privatelink.monitor.azure.com"]
       },
       "monitoring": {
         "log_analytics_workspace": "law-orders-01",
         "log_analytics_workspace_id": "ab113a25-5e19-4f20-a79e-c41af56e3e43",
         "application_insights": "ai-orders-01",
-        "diagnostic_settings": "send-to-law (all resources)"
+        "ampls": "ampls-orders (Open mode, PE in snet-pe)"
       },
-      "aks_microservices": [
-        {"name": "pricing-svc", "replicas": 2, "port": 5001, "bestPractices": true},
-        {"name": "inventory-svc", "replicas": 2, "port": 5002, "bestPractices": true},
-        {"name": "recommendation-svc", "replicas": 2, "port": 5003, "bestPractices": false, "gaps": ["no-resource-limits", "no-probes", "no-pdb"]}
+      "aks_workloads": [
+        {"name": "orders-api", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (public)", "externalIp": "172.168.38.203", "port": 80, "role": "REST API"},
+        {"name": "order-worker", "type": "Deployment", "replicas": 1, "service": "none", "role": "SB queue processor", "workloadIdentity": true},
+        {"name": "pricing-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.62", "role": "Discount + tax calculation", "bestPractices": true},
+        {"name": "inventory-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.63", "role": "Stock availability", "bestPractices": true},
+        {"name": "shipping-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.64", "role": "Tracking + shipping", "bestPractices": false, "gaps": ["no-resource-limits", "no-probes", "no-pdb"]}
       ],
-      "data_flow": [
-        "User → app-orders-web-r6gb4a3yeuz6y → app-orders-api-r6gb4a3yeuz6y",
-        "app-orders-api → redis-orders-r6gb4a3yeuz6y (product cache, 5-min TTL) → cosmos-orders-r6gb4a3yeuz6y (catalog fallback)",
-        "app-orders-api → pg-orders-r6gb4a3yeuz6y (create order, status=pending) → sb-orders-r6gb4a3yeuz6y (async message to orders-new queue)",
-        "sb-orders-r6gb4a3yeuz6y → func-orders-r6gb4a3yeuz6y (trigger) → pg update (status=completed) + stordersr6gb4a3yeuz6y (receipt blob) + eh-orders-r6gb4a3yeuz6y (OrderCompleted event)",
-        "eh-orders-r6gb4a3yeuz6y → [NOT YET] Fabric eventstream → sales analytics dashboard"
+      "order_lifecycle": [
+        "1. User → Web App (HTTPS) → proxy → API (AKS)",
+        "2. API → AKS pricing-svc (discount + tax) [REQUIRED]",
+        "3. API → AKS inventory-svc (stock check) [REQUIRED]",
+        "4. API → PostgreSQL (write order, status=created)",
+        "5. API → Service Bus (queue message, status=submitted)",
+        "6. Worker → SB receive → PG update (status=accepted)",
+        "7. Worker → VM fulfillment engine (status=fulfilling)",
+        "8. Worker → AKS shipping-svc (status=shipped)",
+        "9. Worker → Storage (receipt PDF) + Event Hub (event)",
+        "10. Worker → PG update (status=completed)"
       ]
     }
   ]
