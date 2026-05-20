@@ -124,7 +124,7 @@ def main():
     logger.info("Listening on orders-new queue...")
     while True:
         try:
-            with sb_client.get_queue_receiver("orders-new", max_wait_time=30) as receiver:
+            with sb_client.get_queue_receiver("orders-new", max_wait_time=5) as receiver:
                 for msg in receiver:
                     try:
                         body = str(msg)
