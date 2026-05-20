@@ -127,7 +127,7 @@ Write-Host ""
 Write-Host "SRE Agent Setup:" -ForegroundColor Yellow
 Write-Host "  1. Create SRE Agent at sre.azure.com"
 Write-Host "  2. Add managed resource: $RG"
-Write-Host "  3. Import skill: resiliency-assessment (from this repo's plugin)"
+Write-Host "  3. Import skill: azure-reliability-check (from this repo's plugin)"
 Write-Host "  4. Upload: knowledge/our-standards.md + config/inventory.json"
 Write-Host "  5. Add connectors: Log Analytics + App Insights"
 Write-Host ""

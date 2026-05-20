@@ -14,7 +14,7 @@
 
 ### 2. Import Skill Plugin
 - [ ] Builder → Plugins → Manage marketplaces → Add: `abmir_microsoft/order-processing-app`
-- [ ] Install skill: `resiliency-assessment`
+- [ ] Install skill: `azure-reliability-check`
 
 ### 3. Upload Knowledge Sources
 - [ ] Upload `config/inventory.json` (resource inventory with real names and architecture)

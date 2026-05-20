@@ -156,7 +156,7 @@ See [docs/manual-testing-guide.md](docs/manual-testing-guide.md) for a portal-ba
 - Grant agent MI: Reader + Monitoring Contributor on the RG
 
 ### 2. Import Skill
-From this repo → Plugins → install `resiliency-assessment`
+From this repo → Plugins → install `azure-reliability-check`
 
 ### 3. Upload Knowledge Files
 Upload to Knowledge Sources:
@@ -267,7 +267,7 @@ order-processing-app/
 │   ├── manual-testing-guide.md    Portal-based testing walkthrough
 │   └── deployment-lessons.md      Issues encountered and fixes
 ├── skills/
-│   └── resiliency-assessment/     12-point WAF reliability checklist
+│   └── azure-reliability-check/   Azure Advisor reliability check + supplemental ARG queries
 ├── knowledge/
 │   └── our-standards.md           WAF standards + org thresholds
 ├── config/

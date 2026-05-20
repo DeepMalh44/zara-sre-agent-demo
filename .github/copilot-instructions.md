@@ -4,7 +4,7 @@
 This repo contains a functioning order processing application on Azure + SRE agent grounding (1 skill, 1 knowledge file, 1 inventory).
 
 ## Structure
-- `skills/resiliency-assessment/SKILL.md` — The only skill. 12-point WAF reliability checklist.
+- `skills/azure-reliability-check/SKILL.md` — The only skill. Azure Advisor reliability check + supplemental ARG queries.
 - `knowledge/our-standards.md` — WAF standards uploaded to agent Knowledge Sources.
 - `config/inventory.json` — System inventory uploaded to agent Knowledge Sources.
 - `app/` — The actual application code (web, API, functions, AKS microservices, DB schemas, infra).
