@@ -158,7 +158,7 @@ try:
     order = requests.post(f"{API}/api/orders", json={
         "customerId": "deploy-validation",
         "region": "US",
-        "items": [{"productId": "prod-005", "name": "Golf Balls", "price": 54.99, "quantity": 1}]
+        "items": [{"productId": "prod-test-synthetic", "name": "Synthetic Test Item", "price": 0.01, "quantity": 1}]
     }, timeout=30).json()
 
     if 'orderId' not in order:

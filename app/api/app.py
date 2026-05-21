@@ -154,6 +154,7 @@ def seed_data():
             {"id": "prod-010", "name": "Bowflex SelectTech 552 Dumbbells (Pair)", "category": "Fitness", "basePrice": 429.99, "categoryId": "cat-fitness"},
             {"id": "prod-011", "name": "Garmin Forerunner 265 GPS Watch", "category": "Fitness", "basePrice": 349.99, "categoryId": "cat-fitness"},
             {"id": "prod-012", "name": "Columbia PFG Bahama II Fishing Shirt", "category": "Outdoors", "basePrice": 44.99, "categoryId": "cat-outdoors"},
+            {"id": "prod-test-synthetic", "name": "Synthetic Test Item", "category": "Internal", "basePrice": 0.01, "categoryId": "cat-internal"},
         ]
         for p in products:
             products_c.upsert_item(p)
@@ -181,6 +182,7 @@ def get_products():
         products = list(container.read_all_items())
         for p in products:
             p.pop("_rid", None); p.pop("_self", None); p.pop("_etag", None); p.pop("_attachments", None); p.pop("_ts", None)
+        products = [p for p in products if p.get("category") != "Internal"]
         return jsonify({"source": "cosmos", "products": products})
     except Exception as e:
         logging.error(f"Products failed: {e}")

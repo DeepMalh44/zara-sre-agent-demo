@@ -78,7 +78,7 @@ print("\n── Phase 4: Place Order ──")
 order_body = {
     "customerId": "synthetic-test",
     "region": "US",
-    "items": [{"productId": "prod-001", "name": "Nike Shoes", "price": 129.99, "quantity": 1}]
+    "items": [{"productId": "prod-test-synthetic", "name": "Synthetic Test Item", "price": 0.01, "quantity": 1}]
 }
 order = step("POST /api/orders", lambda: requests.post(f"{API}/api/orders", json=order_body, timeout=30).json())
 
