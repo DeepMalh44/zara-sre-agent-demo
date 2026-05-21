@@ -4,7 +4,11 @@ A production-grade e-commerce application on Azure demonstrating Azure SRE Agent
 
 **GitHub:** `mcaps-microsoft/zava-azure-sre-agent`
 
-## Architecture (v2.0)
+## Architecture
+
+![Azure SRE Agent for Zava Sports Store](docs/Azure-SRE-Agent-for-Zava-Sports-Store.png)
+
+## Order Processing Flow (v2.0)
 
 ```
                         ┌─────────────────────────────────────────────┐
