@@ -28,12 +28,6 @@
         {"name": "kv-orders-r6gb4a3yeuz6y", "type": "Microsoft.KeyVault/vaults", "role": "secrets-management", "authMode": "RBAC", "networkAccess": "VNet SE + public disabled"},
         {"name": "plan-orders", "type": "Microsoft.Web/serverfarms", "role": "app-service-plan", "sku": "S1", "hosts": ["app-orders-web-r6gb4a3yeuz6y"]}
       ],
-      "removed_in_v2": [
-        {"name": "redis-orders-r6gb4a3yeuz6y", "reason": "SFI #16 non-compliant (Basic tier can't disable local auth)"},
-        {"name": "func-orders-r6gb4a3yeuz6y", "reason": "Replaced by AKS worker pod (unreliable VNet integration)"},
-        {"name": "plan-orders-func", "reason": "No longer needed"},
-        {"name": "app-orders-api-r6gb4a3yeuz6y (App Service)", "reason": "Moved to AKS (App Service VNet routing unreliable for Python)"}
-      ],
       "identity": {
         "name": "id-orders-app",
         "type": "UserAssigned",
@@ -65,9 +59,9 @@
       "aks_workloads": [
         {"name": "orders-api", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (public)", "externalIp": "172.168.38.203", "port": 80, "role": "REST API"},
         {"name": "order-worker", "type": "Deployment", "replicas": 1, "service": "none", "role": "SB queue processor", "workloadIdentity": true},
-        {"name": "pricing-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.62", "role": "Discount + tax calculation", "bestPractices": true},
-        {"name": "inventory-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.63", "role": "Stock availability", "bestPractices": true},
-        {"name": "shipping-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.64", "role": "Tracking + shipping", "bestPractices": false, "gaps": ["no-resource-limits", "no-probes", "no-pdb"]}
+        {"name": "pricing-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.62", "role": "Discount + tax calculation"},
+        {"name": "inventory-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.63", "role": "Stock availability"},
+        {"name": "shipping-svc", "type": "Deployment", "replicas": 2, "service": "LoadBalancer (internal)", "internalIp": "10.0.12.64", "role": "Tracking + shipping"}
       ],
       "order_lifecycle": [
         "1. User → Web App (HTTPS) → proxy → API (AKS)",

@@ -96,23 +96,6 @@ User → Web App ──proxy──│→ orders-api (public LB)                 
 4. **AKS worker** picks up from SB → updates PG (accepted) → calls **VM fulfillment** (fulfilling) → calls **shipping-svc** (shipped) → saves receipt to **Storage** → publishes to **Event Hub** → updates PG (completed)
 5. Event Hub → **Fabric Workspace** for sales analytics [NOT YET IMPLEMENTED]
 
-### Intentional Gaps (For SRE Agent to Discover)
-
-The infrastructure includes deliberate misconfigurations that the SRE agent should flag:
-
-| Gap | What's Wrong | WAF Pillar |
-|-----|-------------|------------|
-| Storage LRS | No geo-redundancy, single region only | Reliability |
-| PostgreSQL no HA | Single instance, no zone-redundant HA | Reliability |
-| AKS single zone | Nodes only in zone 1+2, not 3-zone spread | Reliability |
-| AKS no autoscaler | Fixed node count, can't handle load spikes | Performance |
-| shipping-svc no probes | No liveness/readiness, no resource limits, no PDB | Reliability |
-| VM no backup | No Azure Backup configured on fulfillment VM | Reliability |
-| VM no redundancy | Single VM, no scale set or availability set | Reliability |
-| APIM not wired | API gateway deployed but not in traffic path | Security |
-| No resource locks | Production resources can be accidentally deleted | Operations |
-| Event Hub → Fabric gap | Analytics pipeline not implemented | Operations |
-
 ---
 
 ## Quick Start
@@ -179,26 +162,8 @@ az webapp deploy -n "app-orders-web-r6gb4a3yeuz6y" -g rg-order-processing-app --
 | 1 | "Run a health check on the Zava Store app" | Checks all services: AKS pods, PG, Cosmos, SB, EH, VM, Storage |
 | 2 | "The API is responding slowly — investigate" | Traces App Insights → dependency calls → identifies slow service |
 | 3 | "Investigate orders stuck in pending status" | Checks SB queue depth, worker logs, VM health |
-| 4 | "Run a resiliency and security assessment" | Finds intentional gaps: AKS single-zone, PG no HA, VM no backup |
+| 4 | "Run a resiliency and security assessment" | Assesses all resources against WAF best practices |
 | 5 | "Show order processing trends" | Queries App Insights for request rates, error rates, volumes |
-
-### Break/Fix Scripts
-
-```powershell
-# Break: AKS pricing down → orders fail with 503
-kubectl scale deploy pricing-svc --replicas=0
-
-# Break: VM fulfillment down → orders stuck at "accepted"
-az vm run-command invoke -g rg-order-processing-app -n vm-orders-fulfill --command-id RunShellScript --scripts "sudo systemctl stop order-fulfill"
-
-# Break: Worker stopped → orders stuck at "submitted"
-kubectl scale deploy order-worker --replicas=0
-
-# Fix all:
-kubectl scale deploy pricing-svc --replicas=2
-kubectl scale deploy order-worker --replicas=1
-az vm run-command invoke -g rg-order-processing-app -n vm-orders-fulfill --command-id RunShellScript --scripts "sudo systemctl start order-fulfill"
-```
 
 See [docs/manual-testing-guide.md](docs/manual-testing-guide.md) for a portal-based walkthrough.
 

@@ -6,3 +6,6 @@ local.settings.json
 node_modules/
 .python_packages/
 Output/
+
+# Demo playbook — local only, never push to repo (agent reads repo via Code Access)
+docs/demo-playbook.md
