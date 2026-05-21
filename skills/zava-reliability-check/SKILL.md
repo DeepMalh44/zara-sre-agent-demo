@@ -163,15 +163,15 @@ Advisor automatically evaluates these per resource type — do NOT reimplement:
 | AKS | AZ deployment, system pool sizing (2+ nodes), autoscaling, dedicated system pool, B-series warning |
 | App Service | Zone-redundant plan, 2+ instances, health check, deployment slots, Standard+ tier |
 | PostgreSQL | HA with zone redundancy, geo-backup, read replicas, PITR |
-| Redis | Zone redundancy, geo-replication, fragmentation memory |
 | Cosmos DB | Multi-region, service-managed failover, zone redundancy, continuous backup |
 | Storage | Zone redundancy (ZRS), soft delete, geo-redundancy (GRS), backup |
 | Load Balancer | Zone-redundant, Standard SKU, 2+ backend instances |
-| SQL DB/MI | Zone redundancy, cross-region DR, failover groups |
-| SAP VIS (via ACSS) | Pacemaker STONITH, corosync token, LB idle timeout, HA ports, fencing agent, zone placement |
 | Container Registry | Premium tier, geo-replication |
 | Key Vault | API version currency |
-| Subscription | Service Health alerts |
+| Service Bus | Geo-DR, Premium tier, zone redundancy |
+| Event Hub | Geo-DR, zone redundancy, auto-inflate |
+| SQL DB/MI | Zone redundancy, cross-region DR, failover groups |
+| SAP VIS (via ACSS) | Pacemaker STONITH, corosync token, LB idle timeout, HA ports, fencing agent, zone placement |
 
 ## References
 - [Azure Advisor Reliability Recommendations](https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-reliability-recommendations)
