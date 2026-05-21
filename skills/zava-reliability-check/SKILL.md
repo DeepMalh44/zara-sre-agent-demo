@@ -50,13 +50,12 @@ The skill combines three data sources:
 ### Step 1: Get Advisor Reliability Recommendations
 
 ```
-RunAzCliReadCommands: az advisor recommendation list --category HighAvailability --query "[?resourceGroup=='<RG_NAME>'].{resource:impactedValue, impact:impact, problem:shortDescription.problem, solution:shortDescription.solution, category:category}" -o json
+RunAzCliReadCommands: az advisor recommendation list --category HighAvailability -o json --subscription <SUBSCRIPTION_ID>
 ```
 
-If the resource group filter returns nothing, try subscription-wide and filter:
-```
-RunAzCliReadCommands: az advisor recommendation list --category HighAvailability --query "[].{resource:impactedValue, resourceGroup:resourceGroup, impact:impact, problem:shortDescription.problem, solution:shortDescription.solution}" -o json
-```
+**Important:** Do NOT use `--query` JMESPath filters on this command — they fail in many agent tool environments. Instead, retrieve all results and filter to the target resource group in post-processing.
+
+Filter results to `resourceGroup == '<RG_NAME>'`. **If the workload includes AKS**, also include the AKS managed resource group (`MC_<RG_NAME>_<CLUSTER_NAME>_<REGION>`) — Advisor returns critical VMSS node pool findings there (automatic repair, zone resilience, health monitoring).
 
 ### Step 2: Get Resource Inventory
 
@@ -79,20 +78,29 @@ RunAzCliReadCommands: az lock list --resource-group <RG_NAME> --query "[].{name:
 ```
 RunAzCliReadCommands: az graph query -q "Resources | where resourceGroup =~ '<RG_NAME>' and type == 'microsoft.network/networkinterfaces' | extend accelNet = properties.enableAcceleratedNetworking | project name, accelNet" --query "data" -o json
 ```
-- PASS: All NICs have acceleratedNetworking enabled
-- FAIL: Any NIC with acceleratedNetworking = false on a supported VM SKU
-- N/A: No NICs in resource group (PaaS-only workload)
+- PASS: All VM-attached NICs have acceleratedNetworking enabled
+- FAIL: Any VM-attached NIC with acceleratedNetworking = false on a supported VM SKU
+- N/A: No VM-attached NICs in resource group (PaaS-only workload)
+
+**Important:** Exclude Private Endpoint NICs (name pattern `pe-*.nic.*`) from this check — PE NICs do not support accelerated networking and are not relevant. Only evaluate NICs attached to VMs or VMSS instances. Also note that some VM SKUs (e.g., A-series, B-series) do not support accelerated networking; mark those as N/A rather than FAIL.
 
 **SUP-03: Diagnostic Settings**
+
+First, get the list of PaaS resources to check:
 ```
-RunAzCliReadCommands: az graph query -q "Resources | where resourceGroup =~ '<RG_NAME>' and type !in ('microsoft.network/networkinterfaces','microsoft.compute/disks','microsoft.network/networkSecurityGroups/securityRules') | project name, type, id" --query "data" -o json
+RunAzCliReadCommands: az graph query -q "Resources | where resourceGroup =~ '<RG_NAME>' and type !in ('microsoft.network/networkinterfaces','microsoft.compute/disks','microsoft.network/networkSecurityGroups/securityRules','microsoft.network/privatednszones','microsoft.network/privatednszones/virtualnetworklinks','microsoft.network/privateendpoints','microsoft.managedidentity/userassignedidentities','microsoft.insights/datacollectionrules','microsoft.insights/metricalerts','microsoft.insights/privatelinkscopes','microsoft.eventgrid/systemtopics','microsoft.compute/virtualmachines/extensions') | project name, type, id" --query "data" -o json
 ```
-Then for each critical resource, check:
-```
-RunAzCliReadCommands: az monitor diagnostic-settings list --resource <RESOURCE_ID> --query "[].{name:name, workspace:workspaceId}" -o json
+
+Then check diagnostic settings using the ARM REST API via `ExecutePythonCode` (the `az monitor diagnostic-settings list` command fails for most resource types in the agent tool environment):
+```python
+# For each resource, call:
+# GET {resourceId}/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview
+# Check if the response has non-empty "value" array with a workspaceId target.
 ```
 - PASS: Diagnostic settings exist with a Log Analytics workspace target
 - FAIL: No diagnostic settings on PaaS resources
+
+**AKS special case:** AKS Container Insights uses Data Collection Rules (DCR), not traditional diagnostic settings. If `diagnosticSettings` is empty for an AKS cluster, check for a DCR resource (type `microsoft.insights/datacollectionrules`) with a name matching `MSCI-*-<CLUSTER_NAME>` in the same resource group. If found, count AKS as PASS for monitoring coverage.
 
 ### Step 4: Output
 
