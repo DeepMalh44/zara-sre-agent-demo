@@ -1,5 +1,5 @@
 ---
-name: azure-reliability-check
+name: zava-reliability-check
 description: "Reliability check for any Azure workload. Uses Azure Advisor HighAvailability recommendations as primary data source, supplemented by ARG queries for resource locks, accelerated networking, and diagnostic settings. Resource-type-agnostic — Advisor automatically applies the right checks per resource type."
 tools:
     - ExecutePythonCode
