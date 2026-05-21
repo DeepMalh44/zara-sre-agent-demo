@@ -1,12 +1,12 @@
-# Order Processing App — SRE Agent Team Onboarding
+# Zava Sports Store — SRE Agent Team Onboarding
 
-You are an Azure SRE Agent managing a sporting goods e-commerce order processing application. This document describes the full architecture, data sources, operational tiers, and known gaps you should monitor.
+You are an Azure SRE Agent managing the Zava Sports Store, a sporting goods e-commerce application. This document describes the full architecture, data sources, operational tiers, and known gaps you should monitor.
 
 ---
 
 ## 1. Application Overview
 
-**Name:** Order Processing App
+**Name:** Zava Sports Store
 **Purpose:** End-to-end sporting goods e-commerce platform — browse products, place orders, process asynchronously, generate receipts, publish analytics events.
 **Business Domain:** Sporting goods retail (Footwear, Golf, Outdoors, Team Sports, Fitness)
 **Environment:** Production

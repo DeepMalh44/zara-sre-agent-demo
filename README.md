@@ -1,6 +1,8 @@
-# Zava Sports Store (Order Processing App) — Azure SRE Agent Demo
+# Zava Sports Store — Azure SRE Agent Demo
 
-A production-grade order processing application on Azure demonstrating Azure SRE Agent capabilities across 15+ interconnected services (PaaS, IaaS, AKS). The application uses AKS for API, worker, and microservices, a VM for legacy fulfillment, and Private Endpoints for MCAP security compliance.
+A production-grade e-commerce application on Azure demonstrating Azure SRE Agent capabilities across 12+ interconnected services (PaaS, IaaS, AKS). The application uses AKS for API, worker, and microservices, a VM for legacy fulfillment, and Private Endpoints for MCAP security compliance.
+
+**GitHub:** `mcaps-microsoft/zava-azure-sre-agent`
 
 ## Architecture (v2.0)
 
