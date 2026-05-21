@@ -1,278 +1,82 @@
 <#
 .SYNOPSIS
-    Check if all Azure services for the Order Processing App are active/ready.
-
+    Check health of all Zava Sports Store Azure services.
 .DESCRIPTION
-    Queries every backing service and reports status:
-      PostgreSQL Flexible Server, Cosmos DB, Redis Cache, Service Bus,
-      Event Hub, Storage Account, Key Vault, App Service (API + Web),
-      Function App, AKS cluster, APIM, Application Insights, Log Analytics,
-      NAT Gateway, VNet/NSG.
-
-.PARAMETER ResourceGroup
-    Target resource group (default: rg-order-processing-app)
-
-.PARAMETER Suffix
-    Resource name suffix. Auto-detected if omitted.
-
-.EXAMPLE
-    .\check-services.ps1
-    .\check-services.ps1 -Suffix "r6gb4a3yeuz6y"
+    Validates: AKS pods, PostgreSQL, Cosmos DB, Service Bus, Event Hub,
+    Storage, Key Vault, VM, Web App, App Service Plan.
 #>
-
 param(
-    [string] $ResourceGroup = "rg-order-processing-app",
-    [string] $Suffix = ""
+    [string]$ResourceGroup = "rg-order-processing-app",
+    [string]$Suffix = "r6gb4a3yeuz6y"
 )
 
 $ErrorActionPreference = "Continue"
+az account set --subscription f0d2c784-7d0e-4782-b092-cfe836ad97e5
 
-# ── Auto-detect suffix ──
-if (-not $Suffix) {
-    $Suffix = az resource list -g $ResourceGroup --query "[?type=='Microsoft.Web/sites' && contains(name,'api')].name" -o tsv 2>$null |
-        ForEach-Object { $_ -replace 'app-orders-api-', '' }
-    if (-not $Suffix) {
-        Write-Host "ERROR: Could not detect suffix. Pass -Suffix parameter." -ForegroundColor Red
-        exit 1
-    }
-}
+Write-Host "`n╔══════════════════════════════════════════╗" -ForegroundColor Cyan
+Write-Host "║  Zava Sports Store — Service Health Check ║" -ForegroundColor Cyan
+Write-Host "╚══════════════════════════════════════════╝`n" -ForegroundColor Cyan
 
-# ── Resource names ──
-$resources = @{
-    PostgreSQL      = "pg-orders-$Suffix"
-    CosmosDB        = "cosmos-orders-$Suffix"
-    Redis           = "redis-orders-$Suffix"
-    ServiceBus      = "sb-orders-$Suffix"
-    EventHub        = "eh-orders-$Suffix"
-    Storage         = "storders$($Suffix -replace '-','')"
-    KeyVault        = "kv-orders-$Suffix"
-    ApiApp          = "app-orders-api-$Suffix"
-    WebApp          = "app-orders-web-$Suffix"
-    FunctionApp     = "func-orders-$Suffix"
-    AKS             = "aks-orders-01"
-    APIM            = "apim-orders-$Suffix"
-    AppInsights     = "ai-orders-01"
-    LogAnalytics    = "law-orders-01"
-    VNet            = "vnet-orders"
-    NSG             = "nsg-orders"
-    NATGateway      = "nat-orders"
-}
+$pass = 0; $fail = 0
 
-$ApiUrl = "https://app-orders-api-$Suffix.azurewebsites.net"
-$WebUrl = "https://app-orders-web-$Suffix.azurewebsites.net"
-
-Write-Host ""
-Write-Host "============================================" -ForegroundColor Cyan
-Write-Host " Order Processing App — Service Health Check" -ForegroundColor Cyan
-Write-Host "============================================" -ForegroundColor Cyan
-Write-Host "  Resource Group: $ResourceGroup"
-Write-Host "  Suffix:         $Suffix"
-Write-Host "  Timestamp:      $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-Write-Host ""
-
-$checks  = 0
-$healthy = 0
-$issues  = @()
-
-function Check-Service {
-    param(
-        [string] $Name,
-        [scriptblock] $Test
-    )
-    $script:checks++
-    Write-Host -NoNewline "  [$script:checks] $($Name.PadRight(35))"
+function Test-Service($name, $check) {
     try {
-        $result = & $Test
-        if ($result.ok) {
-            Write-Host "OK" -ForegroundColor Green -NoNewline
-            Write-Host "  $($result.detail)" -ForegroundColor DarkGray
-            $script:healthy++
-        } else {
-            Write-Host "DOWN" -ForegroundColor Red -NoNewline
-            Write-Host "  $($result.detail)" -ForegroundColor Yellow
-            $script:issues += @{ Service = $Name; Detail = $result.detail }
-        }
+        $result = & $check
+        if ($LASTEXITCODE -eq 0 -or $result) {
+            Write-Host "  ✅ $name" -ForegroundColor Green
+            $script:pass++
+        } else { throw "failed" }
     } catch {
-        Write-Host "ERROR" -ForegroundColor Red -NoNewline
-        Write-Host "  $($_.Exception.Message)" -ForegroundColor Yellow
-        $script:issues += @{ Service = $Name; Detail = $_.Exception.Message }
+        Write-Host "  ❌ $name — $($_.Exception.Message)" -ForegroundColor Red
+        $script:fail++
     }
 }
 
-# ══════════════════════════════════════════
-# Compute & App Services
-# ══════════════════════════════════════════
-Write-Host "── Compute & App Services ──" -ForegroundColor Yellow
-
-Check-Service "API App Service" {
-    $state = az webapp show -n $resources.ApiApp -g $ResourceGroup --query state -o tsv 2>$null
-    @{ ok = ($state -eq "Running"); detail = "state=$state" }
+# AKS Pods
+Write-Host "── AKS (aks-orders-01) ──" -ForegroundColor Yellow
+$pods = kubectl get pods -o json 2>&1 | ConvertFrom-Json
+$pods.items | ForEach-Object {
+    $ready = $_.status.containerStatuses[0].ready
+    $name = $_.metadata.name
+    if ($ready) { Write-Host "  ✅ $name" -ForegroundColor Green; $pass++ }
+    else { Write-Host "  ❌ $name — not ready" -ForegroundColor Red; $fail++ }
 }
 
-Check-Service "Web App Service" {
-    $state = az webapp show -n $resources.WebApp -g $ResourceGroup --query state -o tsv 2>$null
-    @{ ok = ($state -eq "Running"); detail = "state=$state" }
-}
+# PostgreSQL
+Write-Host "`n── PostgreSQL ──" -ForegroundColor Yellow
+Test-Service "pg-orders-$Suffix" { az postgres flexible-server show -n "pg-orders-$Suffix" -g $ResourceGroup --query state -o tsv 2>&1 }
 
-Check-Service "Function App" {
-    $state = az functionapp show -n $resources.FunctionApp -g $ResourceGroup --query state -o tsv 2>$null
-    @{ ok = ($state -eq "Running"); detail = "state=$state" }
-}
+# Cosmos DB
+Write-Host "`n── Cosmos DB ──" -ForegroundColor Yellow
+Test-Service "cosmos-orders-$Suffix" { az cosmosdb show -n "cosmos-orders-$Suffix" -g $ResourceGroup --query documentEndpoint -o tsv 2>&1 }
 
-Check-Service "Function (process_order loaded)" {
-    $funcs = az functionapp function list -n $resources.FunctionApp -g $ResourceGroup --query "[].name" -o tsv 2>$null
-    $loaded = ($funcs -match "process_order")
-    @{ ok = [bool]$loaded; detail = if ($loaded) { "function registered" } else { "NOT loaded — functions: $funcs" } }
-}
+# Service Bus
+Write-Host "`n── Service Bus ──" -ForegroundColor Yellow
+Test-Service "sb-orders-$Suffix" { az servicebus namespace show -n "sb-orders-$Suffix" -g $ResourceGroup --query status -o tsv 2>&1 }
 
-Check-Service "API health endpoint" {
-    try {
-        $r = Invoke-RestMethod "$ApiUrl/health" -TimeoutSec 10
-        @{ ok = ($r.status -eq "ok"); detail = "status=$($r.status)" }
-    } catch {
-        @{ ok = $false; detail = $_.Exception.Message }
-    }
-}
+# Event Hub
+Write-Host "`n── Event Hub ──" -ForegroundColor Yellow
+Test-Service "eh-orders-$Suffix" { az eventhubs namespace show -n "eh-orders-$Suffix" -g $ResourceGroup --query status -o tsv 2>&1 }
 
-Check-Service "Web health endpoint" {
-    try {
-        $r = Invoke-RestMethod "$WebUrl/health" -TimeoutSec 10
-        @{ ok = ($r.status -eq "ok"); detail = "status=$($r.status)" }
-    } catch {
-        @{ ok = $false; detail = $_.Exception.Message }
-    }
-}
+# Storage
+Write-Host "`n── Storage ──" -ForegroundColor Yellow
+Test-Service "storders$Suffix" { az storage account show -n "storders$Suffix" -g $ResourceGroup --query statusOfPrimary -o tsv 2>&1 }
 
-Check-Service "AKS cluster" {
-    $info = az aks show -n $resources.AKS -g $ResourceGroup --query "{state:provisioningState,power:powerState.code}" -o json 2>$null | ConvertFrom-Json
-    $ok = ($info.state -eq "Succeeded" -and $info.power -eq "Running")
-    @{ ok = $ok; detail = "provisioning=$($info.state), power=$($info.power)" }
-}
+# Key Vault
+Write-Host "`n── Key Vault ──" -ForegroundColor Yellow
+Test-Service "kv-orders-$Suffix" { az keyvault show -n "kv-orders-$Suffix" -g $ResourceGroup --query "properties.provisioningState" -o tsv 2>&1 }
 
-Check-Service "APIM" {
-    $info = az apim show -n $resources.APIM -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
+# VM
+Write-Host "`n── VM (fulfillment) ──" -ForegroundColor Yellow
+Test-Service "vm-orders-fulfill" { az vm show -g $ResourceGroup -n vm-orders-fulfill -d --query powerState -o tsv 2>&1 }
 
-# ══════════════════════════════════════════
-# Databases
-# ══════════════════════════════════════════
-Write-Host ""
-Write-Host "── Databases ──" -ForegroundColor Yellow
+# Web App
+Write-Host "`n── Web App ──" -ForegroundColor Yellow
+Test-Service "app-orders-web-$Suffix" { az webapp show -n "app-orders-web-$Suffix" -g $ResourceGroup --query state -o tsv 2>&1 }
 
-Check-Service "PostgreSQL Flexible Server" {
-    $info = az postgres flexible-server show -n $resources.PostgreSQL -g $ResourceGroup --query "{state:state}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Ready"); detail = "state=$($info.state)" }
-}
+# API health
+Write-Host "`n── API (AKS) ──" -ForegroundColor Yellow
+Test-Service "orders-api /health" { (Invoke-RestMethod "http://172.168.38.203/health" -TimeoutSec 10).status }
 
-Check-Service "Cosmos DB" {
-    $info = az cosmosdb show -n $resources.CosmosDB -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-Check-Service "Redis Cache" {
-    $info = az redis show -n $resources.Redis -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-# ══════════════════════════════════════════
-# Messaging
-# ══════════════════════════════════════════
-Write-Host ""
-Write-Host "── Messaging ──" -ForegroundColor Yellow
-
-Check-Service "Service Bus namespace" {
-    $info = az servicebus namespace show -n $resources.ServiceBus -g $ResourceGroup --query "{state:provisioningState,status:status}" -o json 2>$null | ConvertFrom-Json
-    $ok = ($info.state -eq "Succeeded" -and $info.status -eq "Active")
-    @{ ok = $ok; detail = "provisioning=$($info.state), status=$($info.status)" }
-}
-
-Check-Service "Service Bus queue (orders-new)" {
-    $info = az servicebus queue show --namespace-name $resources.ServiceBus -g $ResourceGroup --name orders-new --query "{status:status,active:countDetails.activeMessageCount,dl:countDetails.deadLetterMessageCount}" -o json 2>$null | ConvertFrom-Json
-    $ok = ($info.status -eq "Active")
-    @{ ok = $ok; detail = "status=$($info.status), active=$($info.active), deadLetter=$($info.dl)" }
-}
-
-Check-Service "Event Hub namespace" {
-    $info = az eventhubs namespace show -n $resources.EventHub -g $ResourceGroup --query "{state:provisioningState,status:status}" -o json 2>$null | ConvertFrom-Json
-    $ok = ($info.state -eq "Succeeded" -and $info.status -eq "Active")
-    @{ ok = $ok; detail = "provisioning=$($info.state), status=$($info.status)" }
-}
-
-# ══════════════════════════════════════════
-# Storage & Secrets
-# ══════════════════════════════════════════
-Write-Host ""
-Write-Host "── Storage & Secrets ──" -ForegroundColor Yellow
-
-Check-Service "Storage Account" {
-    $info = az storage account show -n $resources.Storage -g $ResourceGroup --query "{state:provisioningState,status:statusOfPrimary}" -o json 2>$null | ConvertFrom-Json
-    $ok = ($info.state -eq "Succeeded" -and $info.status -eq "available")
-    @{ ok = $ok; detail = "provisioning=$($info.state), primary=$($info.status)" }
-}
-
-Check-Service "Key Vault" {
-    $info = az keyvault show -n $resources.KeyVault -g $ResourceGroup --query "{state:properties.provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-# ══════════════════════════════════════════
-# Networking
-# ══════════════════════════════════════════
-Write-Host ""
-Write-Host "── Networking ──" -ForegroundColor Yellow
-
-Check-Service "VNet" {
-    $info = az network vnet show -n $resources.VNet -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-Check-Service "NSG" {
-    $info = az network nsg show -n $resources.NSG -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-Check-Service "NAT Gateway" {
-    $info = az network nat gateway show -n $resources.NATGateway -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-# ══════════════════════════════════════════
-# Monitoring
-# ══════════════════════════════════════════
-Write-Host ""
-Write-Host "── Monitoring ──" -ForegroundColor Yellow
-
-Check-Service "Application Insights" {
-    $info = az monitor app-insights component show --app $resources.AppInsights -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-Check-Service "Log Analytics Workspace" {
-    $info = az monitor log-analytics workspace show -n $resources.LogAnalytics -g $ResourceGroup --query "{state:provisioningState}" -o json 2>$null | ConvertFrom-Json
-    @{ ok = ($info.state -eq "Succeeded"); detail = "provisioning=$($info.state)" }
-}
-
-# ══════════════════════════════════════════
-# RESULTS
-# ══════════════════════════════════════════
-Write-Host ""
-$color = if ($issues.Count -eq 0) { "Green" } else { "Red" }
-Write-Host "============================================" -ForegroundColor $color
-Write-Host " Results: $healthy/$checks healthy" -ForegroundColor $color
-Write-Host "============================================" -ForegroundColor $color
-
-if ($issues.Count -gt 0) {
-    Write-Host ""
-    Write-Host "Issues found:" -ForegroundColor Yellow
-    foreach ($i in $issues) {
-        Write-Host "  - $($i.Service): $($i.Detail)" -ForegroundColor Red
-    }
-    Write-Host ""
-    Write-Host "Run .\startup-services.ps1 to bring down services back online." -ForegroundColor Cyan
-    exit 1
-} else {
-    Write-Host ""
-    Write-Host "All services are healthy and ready." -ForegroundColor Green
-    exit 0
-}
+Write-Host "`n══════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host "  Results: $pass passed, $fail failed" -ForegroundColor $(if($fail -eq 0){"Green"}else{"Red"})

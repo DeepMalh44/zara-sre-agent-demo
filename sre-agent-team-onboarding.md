@@ -1,410 +1,293 @@
 # Zava Sports Store — SRE Agent Team Onboarding
 
-You are an Azure SRE Agent managing the Zava Sports Store, a sporting goods e-commerce application. This document describes the full architecture, data sources, operational tiers, and known gaps you should monitor.
+You are an Azure SRE Agent managing the Zava Sports Store, a sporting goods e-commerce application on Azure. This document describes the full v2.0 architecture, data sources, operational tiers, and known gaps you should monitor.
 
 ---
 
 ## 1. Application Overview
 
 **Name:** Zava Sports Store
-**Purpose:** End-to-end sporting goods e-commerce platform — browse products, place orders, process asynchronously, generate receipts, publish analytics events.
+**Purpose:** End-to-end sporting goods e-commerce — browse products, place orders, process through fulfillment pipeline, generate receipts, publish analytics events.
 **Business Domain:** Sporting goods retail (Footwear, Golf, Outdoors, Team Sports, Fitness)
 **Environment:** Production
-**Subscription:** ME-MngEnvMCAP804209-abmir-5 (f0d2c784-7d0e-4782-b092-cfe836ad97e5)
-**Resource Group:** rg-order-processing-app
+**Subscription:** ME-MngEnvMCAP804209-abmir-5 (`f0d2c784-7d0e-4782-b092-cfe836ad97e5`)
+**Resource Group:** `rg-order-processing-app`
+**SRE Agent RG:** `rg-sre-agent-orders`
 **Region:** Central US
-**Resource Suffix:** r6gb4a3yeuz6y
+**Resource Suffix:** `r6gb4a3yeuz6y`
+**Web URL:** https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net
 
 ---
 
-## 2. Architecture
+## 2. Architecture (v2.0 — AKS-Native)
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        INTERNET / USERS                                │
-│                                                                        │
-│    https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net              │
-│                           │                                            │
-│                    ┌──────▼──────┐                                     │
-│                    │  Web App    │  Flask frontend (Python 3.11)        │
-│                    │  (App Svc)  │  Serves HTML/JS, calls API          │
-│                    └──────┬──────┘                                     │
-│                           │ HTTPS                                      │
-│                    ┌──────▼──────┐         ┌──────────────────┐        │
-│                    │  API App    │────────►│  Redis Cache     │        │
-│                    │  (App Svc)  │ cache   │  (Basic C0)      │        │
-│                    │  Flask REST │         └──────────────────┘        │
-│                    │             │────────►┌──────────────────┐        │
-│                    │             │ catalog │  Cosmos DB       │        │
-│                    │             │         │  (Serverless)    │        │
-│                    │             │────────►┌──────────────────┐        │
-│                    │             │ orders  │  PostgreSQL      │        │
-│                    │             │         │  Flex (B1ms)     │        │
-│                    │             │────┐    └──────────────────┘        │
-│                    └─────────────┘    │                                 │
-│                                      │ async                           │
-│                    ┌─────────────┐   │    ┌──────────────────┐        │
-│                    │  AKS        │   └──►│  Service Bus     │        │
-│                    │  Cluster    │        │  (Standard)      │        │
-│                    │             │        │  queue:orders-new │        │
-│                    │ pricing-svc │        └────────┬─────────┘        │
-│                    │ inventory   │                 │ trigger           │
-│                    │ recommend   │        ┌────────▼─────────┐        │
-│                    └─────────────┘        │  Function App    │        │
-│                                           │  (SB Trigger)    │        │
-│                                           │                  │        │
-│                                           │  1. Update PG    │        │
-│                                           │     → completed  │        │
-│                                           │  2. Save receipt  │        │
-│                                           │     → Blob       │        │
-│                                           │  3. Publish event │        │
-│                                           │     → Event Hub  │        │
-│                                           └──────────────────┘        │
-│                                                                        │
-│                    ┌──────────────────┐    ┌──────────────────┐        │
-│                    │  Event Hub       │    │  Storage Account │        │
-│                    │  (Standard)      │    │  (order-receipts)│        │
-│                    │  hub:order-events│    │  LRS, no keys    │        │
-│                    └────────┬─────────┘    └──────────────────┘        │
-│                             │                                          │
-│                             ▼                                          │
-│                    ┌──────────────────┐                                │
-│                    │  *** NOT YET ***  │                                │
-│                    │  Fabric / Stream  │  Event Hub → Fabric analytics  │
-│                    │  Analytics        │  pipeline is PLANNED but NOT   │
-│                    │                  │  implemented yet.               │
-│                    └──────────────────┘                                │
-└─────────────────────────────────────────────────────────────────────────┘
+                        ┌─────────────────────────────────────────────┐
+                        │          AKS Cluster (aks-orders-01)        │
+User → Web App ──proxy──│→ orders-api (public LB: 172.168.38.203)    │
+       (HTTPS)          │     ├→ pricing-svc    (internal LB)        │
+                        │     ├→ inventory-svc  (internal LB)        │
+                        │     ├→ Cosmos DB      (product catalog)    │
+                        │     ├→ PostgreSQL     (create order via PE)│
+                        │     └→ Service Bus    (queue via IP fw)    │
+                        │                                             │
+                        │   order-worker (polls SB queue)             │
+                        │     ├→ PostgreSQL     (update status)      │
+                        │     ├→ VM fulfill     (10.0.8.4:8080)      │
+                        │     ├→ shipping-svc   (internal LB)        │
+                        │     ├→ Storage Acct   (receipt blob)       │
+                        │     ├→ Event Hub      (completion event)   │
+                        │     └→ PostgreSQL     (status: completed)  │
+                        └─────────────────────────────────────────────┘
 ```
 
-### Order Lifecycle
-
-1. **Browse:** User loads web app → JS calls `GET /api/products` → API checks Redis cache (5-min TTL) → falls back to Cosmos DB
-2. **Place Order:** User clicks "Place Order" → `POST /api/orders` → API writes order to PostgreSQL (status: `pending`) + sends message to Service Bus queue `orders-new`
-3. **Process:** Function App triggers on SB message → updates PostgreSQL status to `completed` → saves receipt JSON to Blob Storage (`order-receipts` container) → publishes `OrderCompleted` event to Event Hub
-4. **Analytics (NOT YET):** Event Hub `order-events` is intended to feed into Microsoft Fabric for real-time analytics dashboards. This pipeline has NOT been built yet. Events are currently published to Event Hub but not consumed.
-
-### AKS Microservices
-
-The API app calls three microservices on AKS for enrichment. These are currently **stub services** using `hashicorp/http-echo` that return static JSON. The API has graceful fallback — if AKS is unreachable, it uses default values.
-
-| Service | Purpose | Port | Replicas | Best Practices |
-|---------|---------|------|----------|----------------|
-| pricing-svc | Dynamic pricing | 5001 | 2 | ✅ PDB, resource limits, liveness/readiness probes |
-| inventory-svc | Stock check | 5002 | 2 | ✅ PDB, resource limits, liveness/readiness probes |
-| recommendation-svc | Product recommendations | 5003 | 2 | ❌ NO PDB, NO resource limits, NO probes (intentional gap) |
-
-**Note:** The AKS services use ClusterIP (no external access). The App Service API cannot actually reach these services because App Service VNet integration does not route to AKS ClusterIP. The API logs warnings about failed AKS calls and uses fallback defaults. This is a known architectural gap.
+**Key design decisions:**
+- API runs in AKS (not App Service) — App Service VNet routing was unreliable for Python
+- Worker runs in AKS (not Function App) — Function App had cold-start and VNet integration issues
+- Redis removed — Basic tier couldn't comply with MCAP SFI #16 (Entra-only auth)
+- VM fulfillment engine — simulates legacy backend component
+- All auth via Managed Identity + Workload Identity — no connection strings or keys
 
 ---
 
-## 3. Resource Inventory
+## 3. Resource Inventory (12 active components)
 
-| Resource | Name | Type/SKU | Purpose |
-|----------|------|----------|---------|
-| Web App | app-orders-web-r6gb4a3yeuz6y | App Service (S1 Linux) | Frontend UI |
-| API App | app-orders-api-r6gb4a3yeuz6y | App Service (S1 Linux) | REST API backend |
-| Function App | func-orders-r6gb4a3yeuz6y | Function App (S1 Linux) | Async order processor |
-| App Service Plan | plan-orders | S1 Standard | Hosts Web + API apps |
-| Function Plan | plan-orders-func | S1 Standard | Hosts Function App |
-| PostgreSQL | pg-orders-r6gb4a3yeuz6y | Flexible Server (B1ms, Burstable) | Orders + customers DB |
-| Cosmos DB | cosmos-orders-r6gb4a3yeuz6y | NoSQL, Serverless | Product catalog |
-| Redis Cache | redis-orders-r6gb4a3yeuz6y | Basic C0 | Product cache (5-min TTL) |
-| Service Bus | sb-orders-r6gb4a3yeuz6y | Standard | Order queue (orders-new) |
-| Event Hub | eh-orders-r6gb4a3yeuz6y | Standard (1 TU) | Analytics events (order-events) |
-| Storage Account | stordersr6gb4a3yeuz6y | Standard LRS | Order receipts (Blob) |
-| Key Vault | kv-orders-r6gb4a3yeuz6y | Standard | Secrets (PG, Cosmos, Redis conn strings) |
-| AKS Cluster | aks-orders-01 | Free tier, 2 nodes (D2s_v5) | Microservices (pricing, inventory, recommendation) |
-| API Management | apim-orders-r6gb4a3yeuz6y | Consumption | API gateway (not actively used in current flow) |
-| Managed Identity | id-orders-app | User-Assigned MI | App auth to all services |
-| VNet | vnet-orders | 10.0.0.0/16 | Network isolation |
-| NAT Gateway | nat-orders | Standard | Outbound IP for VNet traffic |
-| Public IP | pip-nat-orders | Standard Static | NAT Gateway IP: 172.168.157.94 |
-| NSG | nsg-orders | — | Allow HTTPS inbound |
-| Private Link Scope | ampls-orders | AMPLS | Private monitoring ingestion |
-| App Insights | ai-orders-01 | Web | Application telemetry |
-| Log Analytics | law-orders-01 | PerGB2018, 30d retention | Central log store |
+| Resource | Type | Role | SKU/Tier | Network |
+|----------|------|------|----------|---------|
+| `app-orders-web-r6gb4a3yeuz6y` | App Service | HTTPS proxy → AKS | S1 | snet-app (VNet integrated) |
+| `aks-orders-01` | AKS | API + worker + 3 microservices | 2× Standard_D2s_v5 | snet-aks (/22) |
+| `acrordersr6gb4a3y` | Container Registry | 5 images | Basic | Public |
+| `vm-orders-fulfill` | VM (Ubuntu 22.04) | Fulfillment engine | Standard_B2s | snet-vm (10.0.8.4:8080) |
+| `pg-orders-r6gb4a3yeuz6y` | PostgreSQL Flexible | Orders + customers DB | Burstable B1ms v16 | Private Endpoint (10.0.4.17) |
+| `cosmos-orders-r6gb4a3yeuz6y` | Cosmos DB | Product catalog | Serverless | VNet SE + PE (10.0.4.18) |
+| `sb-orders-r6gb4a3yeuz6y` | Service Bus | `orders-new` queue | Standard | IP firewall (NAT GW), disableLocalAuth=true |
+| `eh-orders-r6gb4a3yeuz6y` | Event Hub | `order-events` hub | Standard | VNet SE, disableLocalAuth=true |
+| `stordersr6gb4a3yeuz6y` | Storage Account | `order-receipts` container | Standard_LRS | VNet SE, no shared keys |
+| `kv-orders-r6gb4a3yeuz6y` | Key Vault | Secrets (RBAC auth) | Standard | VNet SE, public disabled |
+| `plan-orders` | App Service Plan | Hosts web app | S1 | — |
+| `apim-orders-r6gb4a3yeuz6y` | API Management | API gateway (not yet wired) | Consumption | — |
+
+### AKS Workloads (5 deployments)
+
+| Deployment | Replicas | Service Type | Port | Role | Best Practices |
+|-----------|----------|-------------|------|------|----------------|
+| `orders-api` | 2 | LoadBalancer (public) | 8000 | REST API (Flask) | probes, limits, workload identity |
+| `order-worker` | 1 | none | — | SB queue processor → full pipeline | limits, workload identity |
+| `pricing-svc` | 2 | LoadBalancer (internal, 10.0.12.62) | 5001 | Discount + tax | probes, limits, PDB |
+| `inventory-svc` | 2 | LoadBalancer (internal, 10.0.12.63) | 5002 | Stock check | probes, limits, PDB |
+| `shipping-svc` | 2 | LoadBalancer (internal, 10.0.12.64) | 5003 | Tracking + delivery | **NO probes, NO limits, NO PDB** (intentional gap) |
 
 ---
 
 ## 4. Network Topology
 
-### VNet: vnet-orders (10.0.0.0/16)
+**VNet:** `vnet-orders` (10.0.0.0/16)
 
-| Subnet | CIDR | Purpose | Delegated To | Service Endpoints |
-|--------|------|---------|-------------|-------------------|
-| snet-aks | 10.0.1.0/24 | AKS cluster | — | — |
-| snet-app | 10.0.2.0/24 | Web + API apps | Microsoft.Web/serverFarms | Storage, KeyVault, EventHub, CosmosDB |
-| snet-func | 10.0.3.0/24 | Function App | Microsoft.Web/serverFarms | Storage, KeyVault, EventHub, CosmosDB |
-| snet-pe | 10.0.4.0/24 | Private Endpoints | — | — |
+| Subnet | CIDR | Purpose | Service Endpoints |
+|--------|------|---------|-------------------|
+| `snet-aks` | 10.0.12.0/22 | AKS nodes + internal LBs | Storage, KeyVault, EventHub, CosmosDB |
+| `snet-app` | 10.0.2.0/24 | Web App VNet integration | Delegated: Microsoft.Web/serverFarms |
+| `snet-vm` | 10.0.8.0/24 | Fulfillment VM | — |
+| `snet-pe` | 10.0.4.0/24 | Private Endpoints | — |
 
-### Firewall / Network Access Rules
+**NAT Gateway:** `nat-orders` → `172.168.157.94` (attached to snet-aks, snet-app)
+**NSG:** `nsg-orders` on snet-vm
 
-| Resource | Access Model | Rule Details |
-|----------|-------------|-------------|
-| Key Vault | VNet rules + Azure bypass | snet-app, snet-func allowed; defaultAction: Deny |
-| Cosmos DB | VNet filter | snet-app, snet-func allowed; isVirtualNetworkFilterEnabled: true |
-| PostgreSQL | Public + IP firewall | AllowNatGateway: 172.168.157.94 only |
-| Redis | Public + IP firewall | AllowNatGateway: 172.168.157.94 only |
-| Service Bus | IP firewall (Standard tier) | 172.168.157.94 only; defaultAction: Deny; no VNet rules (Standard tier limitation) |
-| Event Hub | VNet rules | snet-app, snet-func allowed; defaultAction: Deny |
-| Storage | VNet rules + Azure bypass | snet-app, snet-func allowed; defaultAction: Deny; no shared key access |
-| AKS API Server | IP restrict | Authorized IPs: admin workstation + NAT Gateway IP |
+**Private Endpoints:** PostgreSQL (10.0.4.17), Cosmos DB (10.0.4.18), AMPLS (monitoring)
+**Private DNS Zones:** `privatelink.postgres.database.azure.com`, `privatelink.documents.azure.com`, `privatelink.monitor.azure.com`
 
-### Key Network Details
-- All 3 app services have `vnetRouteAllEnabled: true` — all outbound traffic routes through VNet/NAT Gateway
-- NAT Gateway IP (172.168.157.94) is the single egress point for all app traffic
-- Service Bus uses IP rules (not VNet rules) because Standard tier does not support VNet service endpoints
-- AMPLS (Azure Monitor Private Link Scope) configured for private telemetry ingestion
+**Firewall rules:**
+- Service Bus: `defaultAction=Deny`, IP rule for NAT GW (172.168.157.94), VNet rules for snet-aks
+- Event Hub: `defaultAction=Deny`, VNet rules for snet-aks, snet-app
+- Storage: VNet rules for snet-aks
+- Cosmos DB: VNet SE for snet-aks + Private Endpoint
 
 ---
 
 ## 5. Authentication & Identity
 
-**All services authenticate via User-Assigned Managed Identity: `id-orders-app`**
-- Client ID: 8a8c9b34-9779-4d5c-957f-eecfbe7c11a8
-- Principal ID: 82394528-1903-4fc4-b024-7fe23fee2b87
+**Managed Identity:** `id-orders-app` (User-Assigned)
+- Client ID: `8a8c9b34-9779-4d5c-957f-eecfbe7c11a8`
+- Principal ID: `82394528-1903-4fc4-b024-7fe23fee2b87`
 
-### RBAC Assignments
+**AKS Auth:** Workload Identity via federated credential → K8s ServiceAccount `order-worker-sa`
 
-| Resource | Role | Purpose |
-|----------|------|---------|
-| Key Vault | Key Vault Secrets User | Read connection strings |
-| Storage Account | Storage Blob Data Owner | Write order receipts |
-| Storage Account | Storage Queue Data Contributor | Function trigger storage |
-| Storage Account | Storage Table Data Contributor | Function trigger storage |
-| Storage Account | Storage Account Contributor | Function host requirements |
-| Service Bus | Azure Service Bus Data Sender | Send order messages (API) |
-| Service Bus | Azure Service Bus Data Receiver | Receive order messages (Function) |
-| Event Hub | Azure Event Hubs Data Sender | Publish order events (Function) |
+**RBAC Assignments:**
+| Resource | Role | Scope |
+|----------|------|-------|
+| Cosmos DB | Cosmos DB Built-in Data Contributor | Account |
+| Service Bus | Azure Service Bus Data Sender + Receiver | Namespace |
+| Event Hub | Azure Event Hubs Data Sender | Namespace |
+| Storage | Storage Blob Data Contributor | Account |
+| Key Vault | Key Vault Secrets User | Vault |
+| PostgreSQL | Password auth (ordersadmin) | Server |
 
-### Auth Patterns by Resource
-- **Key Vault → Cosmos/PG/Redis:** MI reads secrets from KV, uses connection strings to connect
-- **Service Bus:** Identity-based auth (MI directly, no connection string — `disableLocalAuth: true`)
-- **Event Hub:** Identity-based auth (MI directly — `disableLocalAuth: true`)
-- **Storage:** Identity-based auth (MI directly — `allowSharedKeyAccess: false`)
-- **AKS:** System-assigned MI (separate from app MI)
+**MCAP Compliance:** No shared keys, no local auth on SB/EH, no public endpoints on PG/KV.
 
 ---
 
-## 6. Data Sources for SRE Agent
+## 6. Order Lifecycle (10 steps)
 
-### Primary: Log Analytics Workspace
-- **Name:** law-orders-01
-- **Workspace ID:** ab113a25-5e19-4f20-a79e-c41af56e3e43
-- **Resource ID:** /subscriptions/f0d2c784-7d0e-4782-b092-cfe836ad97e5/resourceGroups/rg-order-processing-app/providers/Microsoft.OperationalInsights/workspaces/law-orders-01
-- **Retention:** 30 days
-- **SKU:** PerGB2018
+```
+1.  BROWSE     User → Web App (HTTPS) → proxy → AKS API → Cosmos DB (products)
+2.  PRICE      AKS API → pricing-svc (discount + tax)                [REQUIRED]
+3.  STOCK      AKS API → inventory-svc (availability check)          [REQUIRED]
+4.  CREATE     AKS API → PostgreSQL (status: created)                [via PE]
+5.  SUBMIT     AKS API → Service Bus (status: submitted)             [via IP fw]
+6.  ACCEPT     Worker ← SB receive → PG update (status: accepted)   [1.5s pause]
+7.  FULFILL    Worker → VM fulfillment (status: fulfilling)          [1.5s pause]
+8.  SHIP       Worker → shipping-svc (status: shipped)               [1.5s pause]
+9.  RECEIPT    Worker → Storage (blob) + Event Hub (event)
+10. COMPLETE   Worker → PG update (status: completed)
+```
 
-Use `QueryLogAnalyticsByWorkspaceId` with workspace ID `ab113a25-5e19-4f20-a79e-c41af56e3e43` for all KQL queries.
+**Pipeline statuses in PostgreSQL:** pending → created → submitted → accepted → fulfilling → shipped → completed
+**Typical E2E time:** ~8-12 seconds (placement ~3s + worker processing ~6s with step delays)
 
-### What Flows into Log Analytics
+---
 
-| Source | Table(s) | What's Captured |
-|--------|----------|-----------------|
-| App Insights (Web, API, Function) | AppRequests, AppExceptions, AppDependencies, AppTraces, AppPerformanceCounters | HTTP requests, exceptions, dependency calls (Redis, Cosmos, PG, SB), custom logs |
-| PostgreSQL diagnostics | AzureDiagnostics (category: PostgreSQLLogs) | Query logs, error logs, slow queries |
-| Redis diagnostics | AzureDiagnostics (category: ConnectedClientList, AllMetrics) | Client connections, cache hits/misses, memory, CPU |
-| Service Bus diagnostics | AzureDiagnostics (category: OperationalLogs, VNetAndIPFilteringLogs) | Message operations, throttling, auth failures, network denies |
-| Event Hub diagnostics | AzureDiagnostics (category: OperationalLogs, AutoScaleLogs) | Throughput, throttling, capture operations |
-| Cosmos DB diagnostics | AzureDiagnostics (category: DataPlaneRequests, QueryRuntimeStatistics) | Request charges (RU), latency, query stats |
-| Key Vault diagnostics | AzureDiagnostics (category: AuditEvent) | Secret access, auth failures, denied operations |
-| AKS (omsagent) | ContainerLogV2, Perf, KubeEvents, KubePodInventory, InsightsMetrics | Pod logs, container CPU/memory, node metrics, events, restarts |
-| App Service Plan | AzureMetrics | CPU%, Memory%, HTTP queue length |
+## 7. Data Sources for Investigation
 
-### Useful KQL Queries for This App
+### Log Analytics Workspace
+- **Name:** `law-orders-01`
+- **Workspace ID:** `ab113a25-5e19-4f20-a79e-c41af56e3e43`
+- **Tables:** ContainerLogV2 (AKS), AppServiceHTTPLogs, AzureMetrics, AzureDiagnostics
 
-**Order Processing Latency (SB → Function → completion):**
+### Application Insights
+- **Name:** `ai-orders-01`
+- **Connected via:** AMPLS (Private Link Scope, Open mode)
+
+### Key KQL Queries
+
+**AKS pod failures:**
 ```kql
-AppTraces
-| where Message has "Processing order" or Message has "status updated to completed"
-| project TimeGenerated, Message, OperationId
+ContainerLogV2
+| where ContainerName in ("api", "worker", "pricing", "inventory", "shipping")
+| where LogMessage contains "ERROR" or LogMessage contains "Exception"
+| project TimeGenerated, ContainerName, LogMessage
+| order by TimeGenerated desc
+| take 50
+```
+
+**Order processing latency (worker step timings):**
+```kql
+ContainerLogV2
+| where ContainerName == "worker"
+| where LogMessage contains "→"
+| parse LogMessage with * "Order " OrderId " → " Status
+| project TimeGenerated, OrderId, Status
 | order by TimeGenerated desc
 ```
 
-**Failed AKS Service Calls (expected — ClusterIP not reachable):**
-```kql
-AppTraces
-| where SeverityLevel == 2  // Warning
-| where Message has "AKS service call failed"
-| summarize count() by bin(TimeGenerated, 1h)
-```
-
-**Redis Cache Hit/Miss Ratio:**
-```kql
-AppDependencies
-| where DependencyType == "Redis" or Target has "redis"
-| summarize totalCalls=count(), failures=countif(Success == false) by bin(TimeGenerated, 1h)
-```
-
-**Service Bus Queue Depth (messages waiting):**
+**Service Bus queue depth:**
 ```kql
 AzureMetrics
 | where ResourceProvider == "MICROSOFT.SERVICEBUS"
 | where MetricName == "ActiveMessages"
-| project TimeGenerated, Average
+| summarize MaxDepth=max(Maximum) by bin(TimeGenerated, 5m)
 | order by TimeGenerated desc
 ```
 
-**AKS Pod Restarts:**
+**Web App response times:**
 ```kql
-KubeEvents
-| where Reason == "BackOff" or Reason == "Unhealthy" or Reason == "FailedScheduling"
-| project TimeGenerated, Name, Reason, Message
-| order by TimeGenerated desc
+AppServiceHTTPLogs
+| where CsHost contains "app-orders-web"
+| summarize avg(TimeTaken), percentile(TimeTaken, 95) by bin(TimeGenerated, 5m)
 ```
 
-**Cosmos DB RU Consumption:**
+**VM availability (fulfillment engine):**
 ```kql
-AzureDiagnostics
-| where ResourceProvider == "MICROSOFT.DOCUMENTDB"
-| where Category == "DataPlaneRequests"
-| summarize totalRU=sum(todouble(requestCharge_s)), avgLatency=avg(todouble(duration_s)) by bin(TimeGenerated, 1h)
+Heartbeat
+| where Computer == "vm-orders-fulfill"
+| summarize LastHeartbeat=max(TimeGenerated)
+| extend MinutesSinceLastBeat=datetime_diff('minute', now(), LastHeartbeat)
 ```
 
-### Secondary Data Sources (via built-in tools)
+### Azure Monitor Metrics (by resource)
 
-| Source | Tool | What It Provides |
-|--------|------|-----------------|
-| Azure Resource Health | GetArmResourceAsJson | Real-time health status per resource (Available/Degraded/Unavailable) |
-| Azure Service Health | RunAzCliReadCommands | Active incidents affecting Central US region |
-| Azure Advisor | RunAzCliReadCommands | Cost, security, reliability, performance recommendations |
-| Azure Resource Graph | RunAzCliReadCommands | Cross-resource queries (e.g., all resources with tag X, all public IPs) |
-| Activity Log | RunAzCliReadCommands | Control plane operations (who deployed/changed/restarted what) |
-| Azure Monitor Metrics | RunAzCliReadCommands | Real-time metrics (CPU, memory, connections, throughput) per resource |
-| Defender for Cloud | RunAzCliReadCommands | Security score, vulnerability findings, compliance status |
-| Cost Management | RunAzCliReadCommands | Current spend, forecast, cost by resource |
-
-### Azure Monitor Metric Namespaces to Query
-
-| Resource | Namespace | Key Metrics |
-|----------|-----------|-------------|
-| App Service (Web, API) | Microsoft.Web/sites | HttpResponseTime, Http5xx, Http4xx, CpuTime, MemoryWorkingSet, Requests |
-| Function App | Microsoft.Web/sites | FunctionExecutionCount, FunctionExecutionUnits, Http5xx |
-| PostgreSQL | Microsoft.DBforPostgreSQL/flexibleServers | cpu_percent, memory_percent, storage_percent, active_connections, network_bytes_ingress/egress |
-| Redis | Microsoft.Cache/redis | cachehits, cachemisses, usedmemory, connectedclients, serverLoad, operationsPerSecond |
-| Service Bus | Microsoft.ServiceBus/namespaces | ActiveMessages, DeadletteredMessages, IncomingMessages, OutgoingMessages, ThrottledRequests |
-| Event Hub | Microsoft.EventHub/namespaces | IncomingMessages, OutgoingMessages, ThrottledRequests, IncomingBytes |
-| Cosmos DB | Microsoft.DocumentDB/databaseAccounts | TotalRequests, TotalRequestUnits, AvailableStorage, DocumentCount |
-| Key Vault | Microsoft.KeyVault/vaults | ServiceApiHit, ServiceApiLatency, Availability |
-| AKS | Microsoft.ContainerService/managedClusters | node_cpu_usage_percentage, node_memory_rss_percentage, kube_pod_status_ready |
+| Resource | Key Metrics |
+|----------|------------|
+| AKS | node_cpu_usage_percentage, node_memory_rss_percentage, kube_pod_status_phase |
+| PostgreSQL | cpu_percent, memory_percent, active_connections, storage_percent |
+| Cosmos DB | TotalRequestUnits, TotalRequests, DocumentCount |
+| Service Bus | ActiveMessages, IncomingMessages, OutgoingMessages |
+| Event Hub | IncomingMessages, OutgoingMessages, ThrottledRequests |
+| Storage | Transactions, Availability, E2ELatency |
+| VM | Percentage CPU, Available Memory Bytes, Disk Read/Write |
+| App Service | HttpResponseTime, Http5xx, CpuPercentage, MemoryPercentage |
 
 ---
 
-## 7. Known Intentional Gaps (Findings the Agent Should Surface)
+## 8. Known Intentional Gaps (for SRE Agent to discover)
 
-These are **intentional architectural gaps** designed to demonstrate SRE Agent detection capabilities. When investigating this environment, the agent should flag these:
-
-| # | Gap | Resource | Risk Level | What Agent Should Say |
-|---|-----|----------|------------|----------------------|
-| 1 | Redis Basic C0 — no SLA, no replication | redis-orders-r6gb4a3yeuz6y | High | "Redis is Basic tier with 0% SLA. Production workloads need Standard (99.9% SLA) or Premium for replication and persistence." |
-| 2 | PostgreSQL Burstable B1ms — no HA | pg-orders-r6gb4a3yeuz6y | High | "PostgreSQL is Burstable tier with HA disabled. Single point of failure for order data." |
-| 3 | Storage LRS — no geo-redundancy | stordersr6gb4a3yeuz6y | Medium | "Storage uses LRS. Order receipts would be lost in a datacenter failure. Consider GRS or ZRS." |
-| 4 | Cosmos DB partition key /id — poor practice | cosmos-orders-r6gb4a3yeuz6y | Medium | "Products container uses /id as partition key. This creates a 1:1 mapping (no logical grouping), causing hot partitions for cross-partition queries like listing all products." |
-| 5 | AKS no auto-upgrade | aks-orders-01 | Medium | "AKS auto-upgrade is set to 'none'. Cluster will not receive security patches automatically." |
-| 6 | AKS no network policy | aks-orders-01 | Medium | "No Kubernetes network policy configured. All pods can communicate with all other pods (no microsegmentation)." |
-| 7 | AKS user pool single zone | aks-orders-01 | Medium | "userpool1 is pinned to zone 1 only. A zone failure takes out all user workloads." |
-| 8 | AKS no autoscaler | aks-orders-01 | Low | "Cluster autoscaler is disabled. Pods will stay Pending if node capacity is exceeded." |
-| 9 | recommendation-svc missing best practices | AKS deployment | Medium | "recommendation-svc has no resource requests/limits, no liveness/readiness probes, and no PodDisruptionBudget. It could consume unbounded resources and won't be evicted gracefully." |
-| 10 | PostgreSQL backup no geo-redundancy | pg-orders-r6gb4a3yeuz6y | Medium | "PostgreSQL geo-redundant backup is disabled. In a regional failure, backups are lost." |
-| 11 | AKS ↔ App Service connectivity gap | Architecture | Low | "API app settings reference AKS ClusterIP DNS names, but App Service VNet integration cannot route to ClusterIP services. AKS calls always fail; API uses fallback defaults." |
-| 12 | APIM not integrated | apim-orders-r6gb4a3yeuz6y | Low | "API Management exists but is not wired into the request flow. API calls go directly to App Service, bypassing APIM rate limiting and analytics." |
-| 13 | Event Hub → Fabric pipeline not built | eh-orders-r6gb4a3yeuz6y | Info | "Event Hub order-events receives OrderCompleted events but has no consumer. The planned Fabric/Stream Analytics pipeline is not yet implemented. Events expire after 1-day retention." |
+| # | Gap | What's Wrong | WAF Pillar | Impact |
+|---|-----|-------------|------------|--------|
+| 1 | Storage LRS | No geo-redundancy, single-region only | Reliability | Data loss risk in region outage |
+| 2 | PostgreSQL no HA | Single instance, no zone-redundant HA | Reliability | DB SPOF |
+| 3 | AKS no autoscaler | Fixed 2 nodes, can't handle spikes | Performance | Saturation under load |
+| 4 | AKS limited zones | Nodes in zones 1+2 only, not all 3 | Reliability | Zone failure risk |
+| 5 | shipping-svc no probes | No liveness/readiness probes | Reliability | Unhealthy pods serve traffic |
+| 6 | shipping-svc no limits | No CPU/memory requests or limits | Reliability | Resource starvation |
+| 7 | shipping-svc no PDB | No PodDisruptionBudget | Reliability | All pods can terminate at once |
+| 8 | VM no backup | No Azure Backup on fulfillment VM | Reliability | Unrecoverable failure |
+| 9 | VM single instance | No scale set or availability set | Reliability | VM SPOF |
+| 10 | APIM not wired | API gateway deployed but not in traffic path | Security | No rate limiting, no API governance |
+| 11 | No resource locks | Production resources can be accidentally deleted | Operations | Accidental deletion |
 
 ---
 
-## 8. Operational Model — T1 → T4 Tiers
+## 9. Operational Tiers
 
-This agent operates across four tiers, from passive observation to autonomous remediation.
-
-### T1: Observe & Inform (Read-Only)
-**Behavior:** Answers questions, surfaces insights, generates health reports.
-**Example prompts:**
-- "What's the health of all orders app resources?"
-- "Show me the order processing latency for the last hour"
-- "Are there any AKS pod restarts?"
-- "What's the Redis cache hit ratio?"
-- "How much is this app costing per month?"
-- "Are there any security recommendations from Defender?"
-
-### T2: Diagnose & Explain (Read-Only, Auto-Triggered)
-**Behavior:** When an alert fires or user reports an issue, performs multi-layer root cause analysis by correlating Azure platform events, application logs, and resource metrics.
-**Example prompts:**
-- "Orders are stuck in pending — what's wrong?"
-- "The web app is returning 500 errors — investigate"
-- "Why is the API slow?"
-- "Function app stopped processing — diagnose"
-
-**Diagnosis approach for this app:**
-1. Check Azure Resource Health for all resources
-2. Check App Insights for exceptions and failed dependencies
-3. Check Service Bus queue depth (messages piling up = Function not processing)
-4. Check Function App execution logs and errors
-5. Check PostgreSQL connectivity and active connections
-6. Check Redis connectivity and server load
-7. Correlate timeline: Azure Activity Log changes → metric anomalies → app errors
-
-### T3: Predict & Prevent (Semi-Autonomous)
-**Behavior:** Detects emerging risks via trend analysis. Recommends action, sends approval via Teams. Human approves, agent validates.
-**Example scenarios for this app:**
-- PostgreSQL storage approaching 80% → recommend resize
-- Redis memory usage trending up → recommend eviction policy or tier upgrade
-- AKS node CPU sustained >80% → recommend enabling autoscaler
-- Service Bus dead-letter queue growing → recommend investigating poison messages
-
-### T4: Act & Heal (Fully Autonomous, within guardrails)
-**Behavior:** Handles time-critical scenarios where human approval would be too slow. Pre-approved actions only. Human notified after.
-**Example scenarios for this app:**
-- Function app crashed → auto-restart
-- Redis connection storm detected → auto-scale (if Premium tier)
-- AKS pod in CrashLoopBackOff → auto-rollback to previous deployment
-
-**Current state:** T1 and T2 are fully supported with built-in PaaS tooling. T3 and T4 require incident response plans and are aspirational for this demo.
+| Tier | Scope | Agent Capability |
+|------|-------|-----------------|
+| **T1 — Full built-in** | AKS, App Service, Cosmos DB, Service Bus, Event Hub | Agent queries directly via Azure Operation tools + KQL |
+| **T2 — Moderate** | PostgreSQL, Storage, Key Vault | Agent uses az CLI read commands + metrics |
+| **T3 — Limited** | VM (fulfillment engine) | Agent checks VM status, heartbeat, run-command for health |
+| **T4 — Manual** | APIM (not wired) | Agent can only check resource existence |
 
 ---
 
-## 9. Event Hub → Fabric Analytics (NOT YET IMPLEMENTED)
+## 10. Break/Fix Scenarios
 
-The architecture includes an Event Hub (`order-events`, hub name: `order-events`) that receives `OrderCompleted` events from the Function App. The intended downstream pipeline:
-
+### Scenario 1: Pricing service down → orders fail with 503
+```bash
+# Break
+kubectl scale deploy pricing-svc --replicas=0
+# Fix
+kubectl scale deploy pricing-svc --replicas=2
 ```
-Event Hub (order-events) → Fabric Eventstream → KQL Database → Power BI Dashboard
+**Symptom:** Placing orders fails with "Pricing service unavailable" (503)
+**Agent investigation:** Check AKS pods → find pricing-svc at 0 replicas → recommend scale up
+
+### Scenario 2: Worker stopped → orders stuck at "submitted"
+```bash
+# Break
+kubectl scale deploy order-worker --replicas=0
+# Fix
+kubectl scale deploy order-worker --replicas=1
 ```
+**Symptom:** Orders placed successfully but never progress past "submitted" in pipeline
+**Agent investigation:** Check SB queue depth (growing) → check worker pod (missing) → recommend restart
 
-**Current state:** Events ARE being published to Event Hub successfully, but there is NO consumer. Events expire after the 1-day retention period. The Fabric integration (Eventstream, KQL database, Power BI) is planned but not built.
-
-**Event schema published to Event Hub:**
-```json
-{
-  "eventType": "OrderCompleted",
-  "orderId": "uuid",
-  "total": 129.99,
-  "timestamp": "2026-05-14T12:00:00Z"
-}
+### Scenario 3: VM fulfillment down → orders stuck at "fulfilling"
+```bash
+# Break
+az vm run-command invoke -g rg-order-processing-app -n vm-orders-fulfill --command-id RunShellScript --scripts "sudo systemctl stop order-fulfill"
+# Fix
+az vm run-command invoke -g rg-order-processing-app -n vm-orders-fulfill --command-id RunShellScript --scripts "sudo systemctl start order-fulfill"
 ```
-
-When diagnosing, do NOT flag "Event Hub has no consumers" as an incident. It is a known planned gap.
-
----
-
-## 10. Endpoints & URLs
-
-| Service | URL |
-|---------|-----|
-| Web App (Frontend) | https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net |
-| API App (Backend) | https://app-orders-api-r6gb4a3yeuz6y.azurewebsites.net |
-| API Health Check | https://app-orders-api-r6gb4a3yeuz6y.azurewebsites.net/health |
-| Web Health Check | https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net/health |
-| APIM Gateway | https://apim-orders-r6gb4a3yeuz6y.azure-api.net (not actively used) |
+**Symptom:** Orders get to "fulfilling" but never reach "shipped"
+**Agent investigation:** Check worker logs (fulfillment timeout) → check VM heartbeat → find service stopped
 
 ---
 
 ## 11. Key Operational Notes
 
-1. **CORS:** API app has CORS configured to allow requests from the web app origin only.
-2. **Service Bus auth:** Uses identity-based auth (Managed Identity). `disableLocalAuth: true` means no connection strings — if MI permissions are wrong, SB calls fail silently and orders still succeed (non-blocking send).
-3. **Redis auth:** Uses access key (password-based) stored in Key Vault as `redis-connection-string`. AAD auth is also enabled but the app uses the access key path.
-4. **Function trigger:** Service Bus trigger uses `SB_CONNECTION_STRING__fullyQualifiedNamespace` + `__credential=managedidentity` + `__clientId` pattern for identity-based binding.
-5. **Order processing time:** Typical order processing (SB → Function → PG update → Blob receipt → EH event) takes 30-120 seconds.
-6. **Product cache:** Redis caches all products for 5 minutes (`products:all` key, 300s TTL). Cache miss → Cosmos DB query.
-7. **AKS microservices are stubs:** They return static JSON. The real Flask apps exist in code but are not containerized/deployed. The http-echo containers serve as lightweight stand-ins.
+1. **CORS:** API allows all origins via flask-cors (for web proxy pattern).
+2. **Service Bus auth:** Entra-only (`disableLocalAuth=true`). If MI permissions are wrong, SB sends fail and orders stay at "created" status.
+3. **Gunicorn preload:** All AKS services use `--preload` + `--workers 2`. API has eager warmup of Cosmos/PG/SB clients at startup — no cold-start penalty.
+4. **Worker step delays:** 1.5-second pauses between pipeline steps for visible progression in the UI tracker.
+5. **Order processing time:** Typical E2E: ~8-12 seconds (3s placement + 6s worker pipeline with step delays).
+6. **Event Hub + Storage:** Non-fatal steps. If EH publish or Storage receipt fails, the order still completes.
+7. **AKS networking:** serviceCidr is `10.1.0.0/16` (does NOT overlap with VNet `10.0.0.0/16`).
+8. **Cost controls:** AKS, PG, and VM tagged with `CostControl=Ignore` to prevent midnight auto-shutdown.
