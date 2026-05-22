@@ -321,6 +321,8 @@ az servicebus namespace network-rule-set ip-rule add -g $RG `
 
 Generate K8s manifests with your environment values:
 
+> **Note:** `deployments.yaml` does not include the `orders-api` deployment — it must be deployed separately (see below). Also, all hardcoded values in the YAML (ACR name, suffix, MI client ID) must be substituted before applying.
+
 ```powershell
 $MI_CLIENT_ID = az identity show -n id-orders-app -g $RG --query clientId -o tsv
 $VM_IP = az vm show -n vm-orders-fulfill -g $RG -d --query privateIps -o tsv
@@ -338,6 +340,81 @@ $yaml = $yaml -replace '10\.0\.8\.4', $VM_IP
 $yaml | Set-Content app/services/k8s/deployments-generated.yaml
 
 kubectl apply -f app/services/k8s/deployments-generated.yaml
+```
+
+Deploy `orders-api` (not included in deployments.yaml):
+
+```powershell
+$COSMOS_EP = "https://cosmos-orders-$SUFFIX.documents.azure.com:443/"
+$PG_CONN = "postgresql://ordersadmin:Orders!${SUFFIX}2026@pg-orders-$SUFFIX.postgres.database.azure.com:5432/ordersdb?sslmode=require"
+
+@"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: orders-api
+  template:
+    metadata:
+      labels:
+        app: orders-api
+    spec:
+      containers:
+      - name: api
+        image: $ACR_NAME.azurecr.io/orders-api:latest
+        ports:
+        - containerPort: 8000
+        env:
+        - name: COSMOS_ENDPOINT
+          value: "$COSMOS_EP"
+        - name: POSTGRES_CONNECTION_STRING
+          value: "$PG_CONN"
+        - name: SB_NAMESPACE
+          value: "sb-orders-$SUFFIX"
+        - name: AZURE_CLIENT_ID
+          value: "$MI_CLIENT_ID"
+        - name: AKS_PRICING_URL
+          value: "http://pricing-svc.default.svc.cluster.local"
+        - name: AKS_INVENTORY_URL
+          value: "http://inventory-svc.default.svc.cluster.local"
+        resources:
+          requests: { cpu: "100m", memory: "128Mi" }
+          limits: { cpu: "250m", memory: "256Mi" }
+        livenessProbe:
+          httpGet: { path: /health, port: 8000 }
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        readinessProbe:
+          httpGet: { path: /health, port: 8000 }
+          initialDelaySeconds: 5
+          periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-api
+spec:
+  type: LoadBalancer
+  selector:
+    app: orders-api
+  ports:
+  - port: 80
+    targetPort: 8000
+"@ | kubectl apply -f -
+```
+
+Add NSG rule to allow HTTP traffic to the AKS LoadBalancer (AKS creates its own NSG on the subnet):
+
+```powershell
+$AKS_NSG = az network vnet subnet show -g $RG --vnet-name vnet-orders -n snet-aks `
+    --query "networkSecurityGroup.id" -o tsv | Split-Path -Leaf
+az network nsg rule create -g $RG --nsg-name $AKS_NSG -n AllowHTTP `
+    --priority 200 --direction Inbound --access Allow --protocol Tcp `
+    --destination-port-ranges 80 --source-address-prefix '*' -o none
 ```
 
 Wait for all pods to be ready:
@@ -425,6 +502,12 @@ Under **Manage** → **Resources**:
 Under **Build** → **Knowledge**:
 
 1. Upload `config/inventory.json` — system inventory with all components, networking, identity
+
+> **Important:** Before uploading, update `config/inventory.json` with your deployment's values:
+> - Replace `subscription_id`, `subscription_name` with your subscription
+> - Replace all resource names containing the suffix (e.g., `r6gb4a3yeuz6y`) with your `$SUFFIX`
+> - Update `web_url`, `api_url`, MI `clientId`/`principalId`, and `natGatewayIp`
+> - Same for `sre-agent-team-onboarding.md` — update subscription, web URL, and resource names
 
 ### 2.4 Add Code Access
 
@@ -568,16 +651,41 @@ Open the Web App URL in a browser and place an order. Watch the pipeline tracker
 
 ### 3.4 Break/Fix Demo
 
+Use this script to simulate a live outage and demonstrate the SRE agent's RCA capabilities.
+
+**Pre-requisites** — run once to connect to your AKS cluster:
+
 ```powershell
-# Break: scale pricing-svc to 0
+az account set --subscription $SUB_ID
+az aks get-credentials -n aks-orders-01 -g rg-order-processing-app
+kubectl get pods    # Verify all 9 pods are Running
+```
+
+**Step 1: Break** — scale pricing-svc to 0 replicas:
+
+```powershell
 kubectl scale deploy pricing-svc --replicas=0
+```
 
-# Agent prompt: "Orders are failing — investigate"
-# Agent traces failure to pricing-svc being down
+This causes all new orders to fail at the pricing step (HTTP 500). Existing orders in the pipeline are unaffected.
 
-# Fix: restore
+**Step 2: Verify the break** — place an order in the Web App. It should fail with an error at checkout.
+
+**Step 3: Ask the SRE Agent** — use one of these prompts:
+
+- "Orders are failing — investigate"
+- "Pricing service is down — what happened?"
+- "Run an order pipeline health check"
+
+The agent will trace the failure to `pricing-svc` having 0 replicas and recommend scaling it back up.
+
+**Step 4: Fix** — restore pricing-svc:
+
+```powershell
 kubectl scale deploy pricing-svc --replicas=2
 ```
+
+**Step 5: Verify the fix** — place another order. It should complete successfully through all 9 pipeline steps.
 
 ---
 
