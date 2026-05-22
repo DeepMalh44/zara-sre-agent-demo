@@ -9,3 +9,4 @@ Output/
 
 # Demo playbook — local only, never push to repo (agent reads repo via Code Access)
 docs/demo-playbook.md
+app/services/k8s/deployments-generated.yaml
