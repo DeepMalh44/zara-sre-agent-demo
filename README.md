@@ -253,13 +253,71 @@ az aks update -n aks-orders-01 -g $RG --attach-acr $ACR_NAME -o none
 Add your IP to AKS authorized IP ranges:
 
 ```powershell
-$MY_IP = (Invoke-RestMethod ifconfig.me).Trim()
+# Use api.ipify.org (not ifconfig.me — PowerShell gets HTML from ifconfig.me)
+$MY_IP = (Invoke-RestMethod "https://api.ipify.org").Trim()
 $NAT_IP = az network public-ip show -n pip-nat-orders -g $RG --query ipAddress -o tsv
 
 az aks update -n aks-orders-01 -g $RG `
     --api-server-authorized-ip-ranges "$MY_IP/32,$NAT_IP/32" `
     -o none
 ```
+
+Assign the Managed Identity to AKS VMSS nodes (required for pod authentication):
+
+```powershell
+$MI_ID = az identity show -n id-orders-app -g $RG --query id -o tsv
+$MI_PRINCIPAL = az identity show -n id-orders-app -g $RG --query principalId -o tsv
+$MC_RG = az aks show -n aks-orders-01 -g $RG --query nodeResourceGroup -o tsv
+
+# Assign MI to each VMSS and propagate to instances
+$VMSS_LIST = az vmss list -g $MC_RG --query "[].name" -o tsv
+foreach ($vmss in $VMSS_LIST) {
+    az vmss identity assign -g $MC_RG -n $vmss --identities $MI_ID -o none
+    az vmss update-instances -g $MC_RG -n $vmss --instance-ids '*' -o none
+    Write-Host "MI assigned to $vmss"
+}
+```
+
+Add service endpoints and network access for AKS:
+
+```powershell
+# Add service endpoints to snet-aks (Bicep only sets them on snet-app/snet-func)
+az network vnet subnet update -g $RG --vnet-name vnet-orders -n snet-aks `
+    --service-endpoints Microsoft.Storage Microsoft.KeyVault Microsoft.EventHub Microsoft.AzureCosmosDB -o none
+
+# Get AKS outbound IP (NOT the NAT GW — snet-aks doesn't use NAT GW)
+$AKS_OUT_PIP_ID = az aks show -n aks-orders-01 -g $RG `
+    --query "networkProfile.loadBalancerProfile.effectiveOutboundIPs[0].id" -o tsv
+$AKS_OUT_IP = az network public-ip show --ids $AKS_OUT_PIP_ID --query ipAddress -o tsv
+Write-Host "AKS Outbound IP: $AKS_OUT_IP"
+
+$SNET_AKS_ID = az network vnet subnet show -g $RG --vnet-name vnet-orders -n snet-aks --query id -o tsv
+
+# Cosmos: VNet rule + IP rule + data plane RBAC (all 3 required)
+az cosmosdb network-rule add -g $RG -n "cosmos-orders-$SUFFIX" --subnet $SNET_AKS_ID -o none
+az cosmosdb update -n "cosmos-orders-$SUFFIX" -g $RG --ip-range-filter "$AKS_OUT_IP" -o none
+az cosmosdb sql role assignment create --account-name "cosmos-orders-$SUFFIX" -g $RG `
+    --role-definition-id "00000000-0000-0000-0000-000000000002" `
+    --principal-id $MI_PRINCIPAL --scope "/" -o none
+
+# Storage + Event Hub: add snet-aks VNet rules
+az storage account network-rule add -g $RG --account-name "storders$SUFFIX" --subnet $SNET_AKS_ID -o none
+az eventhubs namespace network-rule-set update -g $RG -n "eh-orders-$SUFFIX" `
+    --enable-trusted-service-access true --default-action Deny --public-network-access Enabled -o none
+
+# PostgreSQL: add AKS outbound IP to firewall (PG uses IP rules, not VNet SE)
+# Note: PG Burstable may auto-stop. Start it first if needed.
+az postgres flexible-server firewall-rule create -g $RG -n "pg-orders-$SUFFIX" `
+    --rule-name AllowAKSOutbound --start-ip-address $AKS_OUT_IP --end-ip-address $AKS_OUT_IP -o none
+
+# Service Bus: add AKS outbound IP
+az servicebus namespace network-rule-set ip-rule add -g $RG `
+    --namespace-name "sb-orders-$SUFFIX" `
+    --ip-rule ip-address="$AKS_OUT_IP" action=Allow -o none
+```
+
+> **Note:** Cosmos updates take 5-15 minutes. Wait for `Succeeded` before testing:
+> `az cosmosdb show -n "cosmos-orders-$SUFFIX" -g $RG --query provisioningState -o tsv`
 
 Generate K8s manifests with your environment values:
 
@@ -543,31 +601,49 @@ Remove-Item web.zip
 | Problem | Fix |
 |---------|-----|
 | Bicep fails with `MissingSubscriptionRegistration` | Register the provider: `az provider register -n Microsoft.OperationsManagement` (see [1.2](#12-register-resource-providers)) |
-| `kubectl` returns `Unauthorized` | Add your IP to AKS authorized ranges (see [1.9](#19-deploy-aks-workloads)) |
-| VM run-command fails with "command line too long" | Use base64 encode/decode approach (see [1.7](#17-create-fulfillment-vm)) |
-| Orders stuck at "fulfilling" | Check VM: `az vm run-command invoke -g $RG -n vm-orders-fulfill --command-id RunShellScript --scripts "systemctl status order-fulfill"` |
-| Web App shows 502 | Verify API_URL: `az webapp config appsettings list -n "app-orders-web-$SUFFIX" -g $RG --query "[?name=='API_URL'].value" -o tsv` |
+| AKS state = `Failed` but cluster is running | Monitoring addon failed. Disable then re-enable: `az aks disable-addons -a monitoring` then `az aks enable-addons -a monitoring --workspace-resource-id <LAW_ID>` |
+| Bicep re-deploy fails with preflight errors | Don't re-run Bicep after partial success. Check what exists with `az resource list -g $RG` and proceed with post-deploy steps |
+| `kubectl` returns `Unauthorized` | Add your IP to AKS authorized ranges. Use `api.ipify.org` not `ifconfig.me`: `$MY_IP = (Invoke-RestMethod "https://api.ipify.org").Trim()` |
+| Cosmos returns `Forbidden` — RBAC error | Assign data plane role: `az cosmosdb sql role assignment create --role-definition-id "00000000-0000-0000-0000-000000000002" --principal-id <MI_PRINCIPAL> --scope "/"` |
+| Cosmos returns `Forbidden` — IP blocked | AKS outbound IP differs from NAT GW IP. Add AKS LB IP to Cosmos: `az cosmosdb update --ip-range-filter "<AKS_OUTBOUND_IP>"` |
+| PG connection timeout from AKS | AKS outbound goes through LB (not NAT GW). Get AKS IP: `az aks show --query "networkProfile.loadBalancerProfile.effectiveOutboundIPs"`, add to PG firewall |
+| PG firewall change fails with `InactiveServerState` | PG Burstable auto-stops. Run `az postgres flexible-server start` first |
+| MI auth fails in AKS pods (`Identity not found`) | MI must be assigned to VMSS nodes AND instances updated. See [1.9](#19-deploy-aks-workloads) |
 | Pods in `ImagePullBackOff` | Attach ACR: `az aks update -n aks-orders-01 -g $RG --attach-acr "acrorders$SUFFIX"` |
-| SB/EH auth failures | These use `disableLocalAuth=true` — connection strings won't work. App must use Managed Identity. |
+| Web App shows 502 or fails to start | Must set `SCM_DO_BUILD_DURING_DEPLOYMENT=1` BEFORE deploying, plus startup command. Verify API_URL points to AKS LB IP. |
+| VM `setup.sh` fails with `--break-system-packages` | Ubuntu 22.04 pip doesn't support this flag. Use Python venv instead (see [1.7](#17-create-fulfillment-vm)) |
+| SB/EH auth failures | These use `disableLocalAuth=true`. App must use Managed Identity. Also add AKS outbound IP to SB/EH IP rules. |
+| `Invoke-RestMethod ifconfig.me` returns HTML | Use `Invoke-RestMethod "https://api.ipify.org"` instead — returns plain text |
+| Cosmos VNet rule update takes forever | Cosmos account updates take 5-15 minutes. Be patient, or use IP firewall rules instead of VNet rules. |
+| orders-api pods missing after K8s deploy | The `deployments.yaml` doesn't include orders-api. Deploy it separately or add to the YAML. |
 
 ---
 
 ## Lessons Learned
 
-### Deployment
+### Infrastructure & Networking (Critical)
 
-- **Resource providers** must be registered before Bicep deployment — `Microsoft.OperationsManagement` is commonly missing and causes AKS monitoring addon failures
-- **AKS + Redis** take 10-15 minutes each — total Bicep deployment is 15-25 minutes
-- **VM run-command** has a ~4KB output buffer and command-line length limits — use base64 for long scripts
-- **ACR must be attached to AKS** before deploying K8s manifests (`az aks update --attach-acr`)
-- **AKS authorized IP ranges** must include your workstation IP AND the NAT Gateway IP
-- **deployments.yaml** has hardcoded values from the original deployment — must substitute suffix, MI client ID, ACR name before applying
+- **Resource providers** must be registered before Bicep — `Microsoft.OperationsManagement` and `Microsoft.ContainerRegistry` are commonly missing in new MCAP subscriptions
+- **AKS monitoring addon** fails silently if `Microsoft.OperationsManagement` not registered — cluster shows `Failed` but is actually running. Fix: disable/re-enable addon after registering the provider
+- **snet-aks needs service endpoints** — Bicep only adds them to snet-app/snet-func. AKS pods can't reach Cosmos/Storage/EH/KV via VNet without service endpoints on their subnet
+- **AKS outbound IP ≠ NAT Gateway IP** — snet-aks doesn't have NAT Gateway. AKS pods egress through the AKS load balancer public IP, not the NAT GW. All firewall rules (PG, SB, Cosmos IP filter) must use the AKS LB outbound IP
+- **Cosmos VNet rule updates take 5-15 minutes** — don't re-run commands while it's `Updating`. Use IP firewall rules as a faster alternative
+- **PostgreSQL Burstable auto-stops** — after ~10 min of no traffic, B1ms tier stops the server. Must `az postgres flexible-server start` before adding firewall rules
 
-### MCAP Subscription Policies
+### Identity & Auth (Critical)
 
-- **No storage account keys** — `allowSharedKeyAccess: false`; use Managed Identity + RBAC
-- **No Cosmos DB / Service Bus / Event Hub local auth** — `disableLocalAuth: true`; use identity-based auth only
-- **No Key Vault public access** — put config in App Settings directly, don't depend on KV for runtime
+- **MI must be assigned to AKS VMSS** — creating the MI in Bicep isn't enough. Must: (1) assign MI to each VMSS in MC_ RG, (2) run `az vmss update-instances --instance-ids '*'` to propagate
+- **Cosmos DB data plane RBAC** is separate from ARM RBAC — must assign `00000000-0000-0000-0000-000000000002` (Built-in Data Contributor) via `az cosmosdb sql role assignment create`
+- **MCAP policies**: No storage keys (`allowSharedKeyAccess=false`), no Cosmos/SB/EH local auth (`disableLocalAuth=true`). Everything must use Managed Identity + RBAC.
+
+### Deployment Process
+
+- **Bicep takes 15-25 minutes** (AKS + Redis are slowest). Don't interrupt or re-run on partial failure.
+- **deployments.yaml has hardcoded values** — ACR name, suffix, MI client ID, connection strings must all be substituted before applying. orders-api deployment is missing and must be added.
+- **Web App deployment** requires: (1) `SCM_DO_BUILD_DURING_DEPLOYMENT=1` app setting, (2) startup command `gunicorn -b 0.0.0.0:8000 ...`, (3) `API_URL` pointing to AKS LB IP — all set BEFORE zip deploy
+- **VM setup.sh** must use Python venv (not `pip3 install --break-system-packages`). Also must update systemd ExecStart to point to venv python.
+- **ACR must be attached to AKS** (`az aks update --attach-acr`) before K8s deploy or pods get `ImagePullBackOff`
+- **Use `api.ipify.org`** to get your IP in PowerShell, not `ifconfig.me` (returns HTML)
 
 ### Application
 
