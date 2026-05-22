@@ -5,7 +5,7 @@
   "subscription_id": "f0d2c784-7d0e-4782-b092-cfe836ad97e5",
   "subscription_name": "ME-MngEnvMCAP804209-abmir-5",
   "resource_group": "rg-order-processing-app",
-  "sre_agent_rg": "rg-sre-agent-orders",
+  "sre_agent_rg": "rg-zava-sre-agent",
   "region": "centralus",
   "suffix": "r6gb4a3yeuz6y",
   "web_url": "https://app-orders-web-r6gb4a3yeuz6y.azurewebsites.net",
@@ -17,7 +17,7 @@
       "components": [
         {"name": "apim-orders-r6gb4a3yeuz6y", "type": "Microsoft.ApiManagement/service", "role": "api-gateway", "sku": "Consumption", "status": "deployed-not-wired"},
         {"name": "app-orders-web-r6gb4a3yeuz6y", "type": "Microsoft.Web/sites", "role": "web-frontend", "sku": "S1", "runtime": "Python 3.11", "note": "proxies API calls for HTTPS"},
-        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "api+worker+microservices", "nodeCount": 2, "vmSize": "Standard_D2s_v5", "k8sVersion": "1.34.7", "networkPlugin": "azure", "serviceCidr": "10.1.0.0/16", "subnetId": "snet-aks"},
+        {"name": "aks-orders-01", "type": "Microsoft.ContainerService/managedClusters", "role": "api+worker+microservices", "nodeCount": 2, "vmSize": "Standard_D2s_v5", "k8sVersion": "1.34", "networkPlugin": "azure", "serviceCidr": "10.1.0.0/16", "subnetId": "snet-aks"},
         {"name": "acrordersr6gb4a3y", "type": "Microsoft.ContainerRegistry/registries", "role": "container-images", "sku": "Basic", "images": ["orders-api", "order-worker", "pricing-svc", "inventory-svc", "shipping-svc"]},
         {"name": "vm-orders-fulfill", "type": "Microsoft.Compute/virtualMachines", "role": "fulfillment-engine", "vmSize": "Standard_B2s", "privateIp": "10.0.8.4", "port": 8080, "os": "Ubuntu 22.04"},
         {"name": "pg-orders-r6gb4a3yeuz6y", "type": "Microsoft.DBforPostgreSQL/flexibleServers", "role": "order-database", "sku": "Burstable_B1ms", "version": "16", "database": "ordersdb", "networkAccess": "Private Endpoint", "peIp": "10.0.4.17"},
@@ -33,7 +33,7 @@
         "type": "UserAssigned",
         "clientId": "8a8c9b34-9779-4d5c-957f-eecfbe7c11a8",
         "principalId": "82394528-1903-4fc4-b024-7fe23fee2b87",
-        "aksAuth": "Workload Identity (federated credential → K8s SA order-worker-sa)"
+        "aksAuth": "VMSS-assigned User MI (id-orders-app assigned to AKS node VMSS)"
       },
       "networking": {
         "vnet": "vnet-orders",
@@ -47,8 +47,8 @@
         "natGateway": "nat-orders",
         "natGatewayIp": "172.168.157.94",
         "nsg": "nsg-orders",
-        "privateEndpoints": ["pe-pg-orders", "pe-cosmos-orders", "pe-ampls-orders"],
-        "privateDnsZones": ["privatelink.postgres.database.azure.com", "privatelink.documents.azure.com", "privatelink.monitor.azure.com"]
+        "privateEndpoints": ["pe-pg-orders", "pe-cosmos-orders", "pe-st-orders", "pe-ampls-orders"],
+        "privateDnsZones": ["privatelink.postgres.database.azure.com", "privatelink.documents.azure.com", "privatelink.blob.core.windows.net", "privatelink.monitor.azure.com", "privatelink.oms.opinsights.azure.com", "privatelink.ods.opinsights.azure.com", "privatelink.agentsvc.azure-automation.net"]
       },
       "monitoring": {
         "log_analytics_workspace": "law-orders-01",

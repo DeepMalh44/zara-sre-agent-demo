@@ -84,7 +84,7 @@ If an order is stuck at a particular status, the service responsible for the NEX
 - **VNet:** `vnet-orders` (10.0.0.0/16)
 - **AKS subnet:** 10.0.12.0/22
 - **VM subnet:** 10.0.8.0/24
-- **Private Endpoints:** PostgreSQL (10.0.4.17), Cosmos DB (10.0.4.18)
+- **Private Endpoints:** PostgreSQL (10.0.4.17), Cosmos DB (10.0.4.18), Storage (10.0.4.20), AMPLS
 - **NAT Gateway:** 172.168.157.94 (used by Service Bus IP firewall rules)
 - **Auth model:** Managed Identity + Workload Identity — no connection strings
 
