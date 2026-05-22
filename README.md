@@ -651,41 +651,15 @@ Open the Web App URL in a browser and place an order. Watch the pipeline tracker
 
 ### 3.4 Break/Fix Demo
 
-Use this script to simulate a live outage and demonstrate the SRE agent's RCA capabilities.
-
-**Pre-requisites** — run once to connect to your AKS cluster:
-
 ```powershell
-az account set --subscription $SUB_ID
-az aks get-credentials -n aks-orders-01 -g rg-order-processing-app
-kubectl get pods    # Verify all 9 pods are Running
-```
-
-**Step 1: Break** — scale pricing-svc to 0 replicas:
-
-```powershell
+# Break
 kubectl scale deploy pricing-svc --replicas=0
-```
 
-This causes all new orders to fail at the pricing step (HTTP 500). Existing orders in the pipeline are unaffected.
-
-**Step 2: Verify the break** — place an order in the Web App. It should fail with an error at checkout.
-
-**Step 3: Ask the SRE Agent** — use one of these prompts:
-
-- "Orders are failing — investigate"
-- "Pricing service is down — what happened?"
-- "Run an order pipeline health check"
-
-The agent will trace the failure to `pricing-svc` having 0 replicas and recommend scaling it back up.
-
-**Step 4: Fix** — restore pricing-svc:
-
-```powershell
+# Fix
 kubectl scale deploy pricing-svc --replicas=2
 ```
 
-**Step 5: Verify the fix** — place another order. It should complete successfully through all 9 pipeline steps.
+> See `docs/demo-playbook.md` (local only, gitignored) for the full demo talk track.
 
 ---
 
