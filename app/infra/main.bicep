@@ -711,6 +711,7 @@ resource aks 'Microsoft.ContainerService/managedClusters@2024-01-01' = {
         vmSize: 'Standard_D2s_v5'
         osType: 'Linux'
         mode: 'System'
+        vnetSubnetID: vnet.properties.subnets[0].id // snet-aks — CRITICAL: without this, AKS creates its own VNet and PEs/DNS won't work
         availabilityZones: ['1', '2']
         enableAutoScaling: false
       }
@@ -720,6 +721,7 @@ resource aks 'Microsoft.ContainerService/managedClusters@2024-01-01' = {
         vmSize: 'Standard_D2s_v5'
         osType: 'Linux'
         mode: 'User'
+        vnetSubnetID: vnet.properties.subnets[0].id // snet-aks
         availabilityZones: ['1'] // Intentional gap: single zone
         enableAutoScaling: false // Intentional gap: no autoscaler
         maxPods: 30
