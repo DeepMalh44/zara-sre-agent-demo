@@ -686,6 +686,7 @@ Remove-Item web.zip
 | AKS state = `Failed` but cluster is running | Monitoring addon failed. Disable then re-enable: `az aks disable-addons -a monitoring` then `az aks enable-addons -a monitoring --workspace-resource-id <LAW_ID>` |
 | Bicep re-deploy fails with preflight errors | Don't re-run Bicep after partial success. Check what exists with `az resource list -g $RG` and proceed with post-deploy steps |
 | `kubectl` returns `Unauthorized` | Add your IP to AKS authorized ranges. Use `api.ipify.org` not `ifconfig.me`: `$MY_IP = (Invoke-RestMethod "https://api.ipify.org").Trim()` |
+| `kubectl` times out with `context deadline exceeded` | Some MCAP subs block AKS API server TLS from workstations. Use `az aks command invoke -g $RG -n aks-orders-01 --command "kubectl get pods"` instead |
 | Cosmos returns `Forbidden` — RBAC error | Assign data plane role: `az cosmosdb sql role assignment create --role-definition-id "00000000-0000-0000-0000-000000000002" --principal-id <MI_PRINCIPAL> --scope "/"` |
 | Cosmos returns `Forbidden` — IP blocked | AKS outbound IP differs from NAT GW IP. Add AKS LB IP to Cosmos: `az cosmosdb update --ip-range-filter "<AKS_OUTBOUND_IP>"` |
 | PG connection timeout from AKS | AKS outbound goes through LB (not NAT GW). Get AKS IP: `az aks show --query "networkProfile.loadBalancerProfile.effectiveOutboundIPs"`, add to PG firewall |
@@ -721,11 +722,13 @@ Remove-Item web.zip
 ### Deployment Process
 
 - **Bicep takes 15-25 minutes** (AKS + Redis are slowest). Don't interrupt or re-run on partial failure.
+- **Use `az aks command invoke`** for all kubectl operations — some MCAP subs block AKS API server TLS from workstations (port 443 opens but SSL handshake fails). `command invoke` bypasses this via Azure management plane.
 - **deployments.yaml has hardcoded values** — ACR name, suffix, MI client ID, connection strings must all be substituted before applying. orders-api deployment is missing and must be added.
-- **Web App deployment** requires: (1) `SCM_DO_BUILD_DURING_DEPLOYMENT=1` app setting, (2) startup command `gunicorn -b 0.0.0.0:8000 ...`, (3) `API_URL` pointing to AKS LB IP — all set BEFORE zip deploy
+- **Web App deployment** requires: (1) `SCM_DO_BUILD_DURING_DEPLOYMENT=1` app setting, (2) startup command `gunicorn --bind=0.0.0.0:8000 ...`, (3) `API_URL` pointing to AKS LB IP — all set BEFORE zip deploy. Use `az webapp up` for reliable builds.
 - **VM setup.sh** must use Python venv (not `pip3 install --break-system-packages`). Also must update systemd ExecStart to point to venv python.
 - **ACR must be attached to AKS** (`az aks update --attach-acr`) before K8s deploy or pods get `ImagePullBackOff`
 - **Use `api.ipify.org`** to get your IP in PowerShell, not `ifconfig.me` (returns HTML)
+- **Bicep output parsing** — don't use `-o json` for `az deployment group create` (Bicep warnings break JSON parsing). Use `-o none` and detect suffix from resource names.
 
 ### Application
 

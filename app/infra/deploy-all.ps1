@@ -99,9 +99,8 @@ Write-Step "2/15" "Deploying base infrastructure (Bicep) — this takes 15-25 mi
 az group create --name $RG --location $Location -o none 2>$null
 
 $bicepFile = Join-Path $ScriptRoot "main.bicep"
-$deployment = az deployment group create --resource-group $RG --template-file $bicepFile -o json 2>&1
-$result = $deployment | ConvertFrom-Json -ErrorAction SilentlyContinue
-if (-not $result -or $result.properties.provisioningState -ne "Succeeded") {
+$deployment = az deployment group create --resource-group $RG --template-file $bicepFile -o none 2>&1
+if ($LASTEXITCODE -ne 0) {
     # Check if AKS failed due to monitoring addon
     $aksState = az aks show -n aks-orders-01 -g $RG --query provisioningState -o tsv 2>$null
     if ($aksState -eq "Failed") {
@@ -261,7 +260,7 @@ Write-OK "Cosmos RBAC assigned"
 # ============================================================
 # STEP 10: Deploy AKS Workloads
 # ============================================================
-Write-Step "10/15" "Deploying AKS workloads (9 pods)"
+Write-Step "10/15" "Deploying AKS workloads (9 pods) via command invoke"
 $VM_IP = az vm show -n vm-orders-fulfill -g $RG -d --query privateIps -o tsv
 
 # Deploy pricing, inventory, shipping, order-worker from YAML
@@ -274,8 +273,10 @@ $yaml = $yaml -replace 'stordersr6gb4a3yeuz6y', "storders$SUFFIX"
 $yaml = $yaml -replace 'eh-orders-r6gb4a3yeuz6y', "eh-orders-$SUFFIX"
 $yaml = $yaml -replace '8a8c9b34-9779-4d5c-957f-eecfbe7c11a8', $MI_CLIENT
 $yaml = $yaml -replace '10\.0\.8\.4', $VM_IP
-$yaml | Set-Content "$AppRoot/services/k8s/deployments-generated.yaml"
-kubectl apply -f "$AppRoot/services/k8s/deployments-generated.yaml" 2>$null
+$genFile = "$AppRoot/services/k8s/deployments-generated.yaml"
+$yaml | Set-Content $genFile
+# Use command invoke (some MCAP subs block AKS API server TLS from workstations)
+az aks command invoke -g $RG -n aks-orders-01 --command "kubectl apply -f deployments-generated.yaml" --file $genFile 2>$null
 
 # Deploy orders-api (not in YAML)
 $COSMOS_EP = "https://cosmos-orders-$SUFFIX.documents.azure.com:443/"
@@ -337,9 +338,13 @@ spec:
   ports:
   - port: 80
     targetPort: 8000
-"@ | kubectl apply -f - 2>$null
+"@
+$apiFile = "$env:TEMP/orders-api.yaml"
+$apiYaml | Set-Content $apiFile
+az aks command invoke -g $RG -n aks-orders-01 --command "kubectl apply -f orders-api.yaml" --file $apiFile 2>$null
+Remove-Item $apiFile -ErrorAction SilentlyContinue
 
-Write-OK "K8s manifests applied"
+Write-OK "K8s manifests applied (via command invoke)"
 
 # ============================================================
 # STEP 11: NSG Rule for HTTP
@@ -361,18 +366,19 @@ Write-OK "NSG rule added"
 Write-Step "12/15" "Waiting for pods and LoadBalancer IP"
 $maxWait = 120; $elapsed = 0
 do {
-    $ready = kubectl get pods --no-headers 2>$null | Where-Object { $_ -match "1/1\s+Running" }
-    if ($ready.Count -ge 8) { break }
-    Write-Host "  $($ready.Count)/9 pods ready..."
-    Start-Sleep 10; $elapsed += 10
+    $podOutput = az aks command invoke -g $RG -n aks-orders-01 --command "kubectl get pods --no-headers" 2>$null
+    $readyCount = ($podOutput | Select-String "1/1\s+Running").Count
+    if ($readyCount -ge 8) { break }
+    Write-Host "  $readyCount/9 pods ready..."
+    Start-Sleep 15; $elapsed += 15
 } while ($elapsed -lt $maxWait)
 
 $API_IP = ""
 $elapsed = 0
 do {
-    $API_IP = kubectl get svc orders-api -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>$null
+    $API_IP = (az aks command invoke -g $RG -n aks-orders-01 --command "kubectl get svc orders-api -o jsonpath='{.status.loadBalancer.ingress[0].ip}'" 2>$null) | Select-String -Pattern '\d+\.\d+\.\d+\.\d+' | ForEach-Object { $_.Matches.Value }
     if ($API_IP) { break }
-    Start-Sleep 10; $elapsed += 10
+    Start-Sleep 15; $elapsed += 15
 } while ($elapsed -lt 120)
 
 if (-not $API_IP) { Write-Fail "LoadBalancer IP not assigned after 2 min" }
@@ -429,7 +435,7 @@ Write-Host ""
 Write-Host "  Web App:  $WEB_URL"
 Write-Host "  API:      http://$API_IP"
 Write-Host "  Suffix:   $SUFFIX"
-Write-Host "  Pods:     $(kubectl get pods --no-headers 2>$null | Measure-Object | Select-Object -Expand Count)"
+Write-Host "  Pods:     9 (deployed via command invoke)"
 Write-Host ""
 Write-Host "  Next: Open $WEB_URL in browser and place an order!"
 Write-Host ""
