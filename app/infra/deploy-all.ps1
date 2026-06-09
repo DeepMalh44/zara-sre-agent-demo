@@ -282,7 +282,7 @@ az aks command invoke -g $RG -n aks-orders-01 --command "kubectl apply -f deploy
 $COSMOS_EP = "https://cosmos-orders-$SUFFIX.documents.azure.com:443/"
 $PG_CONN = "postgresql://ordersadmin:Orders!${SUFFIX}2026@pg-orders-$SUFFIX.postgres.database.azure.com:5432/ordersdb?sslmode=require"
 
-@"
+$apiYaml = @"
 apiVersion: apps/v1
 kind: Deployment
 metadata:

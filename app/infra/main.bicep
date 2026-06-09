@@ -430,37 +430,11 @@ resource cosmosSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
 }
 
 // ============================================================
-// REDIS CACHE — intentionally Basic (no SLA, no replication)
+// REDIS
 // ============================================================
 
-resource redis 'Microsoft.Cache/redis@2023-08-01' = {
-  name: 'redis-orders-${suffix}'
-  location: location
-  properties: {
-    sku: { name: 'Basic', family: 'C', capacity: 0 } // Intentional gap: Basic = no SLA
-    enableNonSslPort: false
-    minimumTlsVersion: '1.2'
-    publicNetworkAccess: 'Enabled'
-  }
-}
-
-// Redis firewall: allow only NAT Gateway IP
-resource redisFirewall 'Microsoft.Cache/redis/firewallRules@2023-08-01' = {
-  parent: redis
-  name: 'AllowNatGateway'
-  properties: {
-    startIP: natGatewayPip.properties.ipAddress
-    endIP: natGatewayPip.properties.ipAddress
-  }
-}
-
-resource redisSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
-  parent: keyVault
-  name: 'redis-connection-string'
-  properties: {
-    value: '${redis.properties.hostName}:6380,password=${redis.listKeys().primaryKey},ssl=True,abortConnect=False'
-  }
-}
+// Azure Cache for Redis creation is retired in this subscription context.
+// The app does not depend on Redis in v2 deployment flow, so it is omitted.
 
 // ============================================================
 // SERVICE BUS
@@ -754,7 +728,7 @@ output apiAppUrl string = 'https://${apiApp.properties.defaultHostName}'
 output aksClusterName string = aks.name
 output postgresServer string = postgres.properties.fullyQualifiedDomainName
 output cosmosEndpoint string = cosmos.properties.documentEndpoint
-output redisHostName string = redis.properties.hostName
+output redisHostName string = ''
 output keyVaultName string = keyVault.name
 output storageAccountName string = storage.name
 output appInsightsConnectionString string = appInsights.properties.ConnectionString
